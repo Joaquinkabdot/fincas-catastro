@@ -1,0 +1,12 @@
+# Finales de línea LF en el repositorio, también desde Windows
+* text=auto eol=lf
+
+# Binarios
+*.tif binary
+*.png binary
+*.jpg binary
+*.ico binary
+
+# Respuestas del Catastro guardadas tal cual llegaron (ISO-8859-1): sin conversiones
+datos/catastro/*.xml -text
+backend/tests/fixtures/*.xml -text
