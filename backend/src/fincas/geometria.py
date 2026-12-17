@@ -27,10 +27,14 @@ _TIPOS_ES = {
     "GeometryCollection": "una colección de geometrías",
 }
 
-# Motivos de GEOS (shapely.is_valid_reason) traducidos a lenguaje llano.
+# Motivos de GEOS (shapely.is_valid_reason) traducidos a lenguaje llano. Son todos los que
+# puede dar GEOS (TopologyValidationError); el punto se añade después: «… en el punto (x, y)».
 _MOTIVOS_ES = {
+    "Topology Validation Error": "tiene un defecto de forma",
+    "Repeated Point": "tiene vértices repetidos",
     "Self-intersection": "el límite se cruza consigo mismo",
-    "Ring Self-intersection": "el límite se toca a sí mismo en un punto",
+    "Ring Self-intersection": "el límite se toca a sí mismo",
+    "Too few points in geometry component": "algún contorno tiene menos de 3 vértices distintos",
     "Too few distinct points in geometry component": "algún contorno tiene menos de 3 vértices distintos",
     "Hole lies outside shell": "un hueco queda fuera del contorno exterior",
     "Holes are nested": "hay un hueco dentro de otro hueco",
@@ -42,6 +46,8 @@ _MOTIVOS_ES = {
 }
 
 _RE_MOTIVO = re.compile(r"^(?P<motivo>[^\[]+?)\s*(?:\[(?P<x>\S+)\s+(?P<y>\S+)\])?$")
+_RE_NO_NUMERO = re.compile(r"\b(?:nan|inf|infinity)\b", re.IGNORECASE)
+MENSAJE_NO_NUMEROS = "La geometría tiene coordenadas que no son números válidos (NaN o infinito)."
 
 
 def leer_wkt(texto: str | None) -> BaseGeometry:
@@ -56,10 +62,18 @@ def leer_wkt(texto: str | None) -> BaseGeometry:
             "Envía la geometría en WKT sin el prefijo «SRID=...;» e indica el sistema de "
             "coordenadas en el campo «crs»."
         )
+    if _RE_NO_NUMERO.search(texto):
+        # Antes de leerla: con NaN en el vértice de cierre GEOS diría que no está cerrada.
+        raise EntradaNoValida(MENSAJE_NO_NUMEROS)
     try:
         geometria = shapely.from_wkt(texto)
     except (GEOSException, ValueError) as error:
         raise EntradaNoValida(_explicar_error_wkt(str(error))) from error
+    except NotImplementedError as error:  # CURVEPOLYGON, CIRCULARSTRING, MULTISURFACE...
+        raise EntradaNoValida(
+            "La finca tiene que ser un polígono de lados rectos (POLYGON o MULTIPOLYGON): no "
+            "admitimos geometrías con curvas como CURVEPOLYGON o CIRCULARSTRING."
+        ) from error
 
     if geometria is None or geometria.is_empty:
         raise EntradaNoValida("La geometría está vacía: no tiene ningún vértice.")
@@ -68,8 +82,15 @@ def leer_wkt(texto: str | None) -> BaseGeometry:
         raise EntradaNoValida(
             f"La finca tiene que ser un polígono (POLYGON o MULTIPOLYGON) y has enviado {tipo}."
         )
+    partes = shapely.get_parts(geometria)
+    if shapely.is_empty(partes).any() or shapely.is_empty(shapely.get_rings(partes)).any():
+        # GEOS las da por válidas, pero algunas operaciones (densificar) tumban el proceso.
+        raise EntradaNoValida(
+            "La geometría tiene un polígono o un hueco vacío («EMPTY»). Quítalo y vuelve a "
+            "enviarla: cada contorno necesita sus vértices."
+        )
     if not np.isfinite(shapely.get_coordinates(geometria)).all():
-        raise EntradaNoValida("La geometría tiene coordenadas que no son números.")
+        raise EntradaNoValida(MENSAJE_NO_NUMEROS)
     return geometria
 
 
@@ -86,7 +107,7 @@ def explicar_motivo_geos(motivo_geos: str) -> str:
     if not encontrado:
         return f"La geometría no es válida ({motivo_geos})."
     motivo = encontrado["motivo"].strip()
-    texto = _MOTIVOS_ES.get(motivo, f"la geometría no es válida ({motivo})")
+    texto = _MOTIVOS_ES.get(motivo, f"GEOS indica «{motivo}»")
     if encontrado["x"] is not None:
         texto += f" en el punto ({_formatear_numero(encontrado['x'])}, {_formatear_numero(encontrado['y'])})"
     return (

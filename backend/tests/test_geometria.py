@@ -30,6 +30,18 @@ def test_acepta_multipoligonos():
         ("POLYGON ((0 0, 1 0, 1 1, 0 1))", "no está cerrado"),
         ("SRID=23030;POLYGON ((0 0, 1 0, 1 1, 0 0))", "SRID"),
         ("POLYGON ((0 0, 1 0, nan 1, 0 0))", "no son números"),
+        # Con NaN en el vértice de cierre GEOS diría «no está cerrado», que no es el motivo.
+        ("POLYGON ((nan 0, 1 0, 1 1, nan 0))", "no son números"),
+        ("POLYGON ((0 0, 1 0, 1 -inf, 0 0))", "no son números"),
+        ("POLYGON ((0 0, 1e400 0, 1 1, 0 0))", "no son números"),
+        # Partes vacías: GEOS las da por válidas, pero densificarlas tumbaba el proceso.
+        ("MULTIPOLYGON (EMPTY, ((0 0, 1 0, 1 1, 0 0)))", "vacío"),
+        ("POLYGON ((0 0, 10 0, 10 10, 0 0), EMPTY)", "vacío"),
+        ("MULTIPOLYGON (((0 0, 1 0, 1 1, 0 0)), ((5 5, 6 5, 6 6, 5 5), EMPTY))", "vacío"),
+        # Curvas: shapely no las admite y lanzaba NotImplementedError (un 500 en la API).
+        ("CURVEPOLYGON (CIRCULARSTRING (0 0, 1 1, 2 0, 1 -1, 0 0))", "lados rectos"),
+        ("MULTISURFACE (((0 0, 1 0, 1 1, 0 0)))", "lados rectos"),
+        ("CIRCULARSTRING (0 0, 1 1, 2 0)", "lados rectos"),
     ],
 )
 @pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
@@ -53,6 +65,42 @@ def test_otros_motivos_de_geos_se_traducen():
     assert "un hueco queda fuera" in explicar_motivo_geos("Hole lies outside shell[1 2]")
     assert "(1.5, 2)" in explicar_motivo_geos("Ring Self-intersection[1.5 2.0]")
     assert "Algo raro" in explicar_motivo_geos("Algo raro")
+
+
+# Todos los motivos de GEOS (TopologyValidationError::errMsg).
+MOTIVOS_GEOS = [
+    "Topology Validation Error",
+    "Repeated Point",
+    "Hole lies outside shell",
+    "Holes are nested",
+    "Interior is disconnected",
+    "Self-intersection",
+    "Ring Self-intersection",
+    "Nested shells",
+    "Duplicate Rings",
+    "Too few points in geometry component",
+    "Invalid Coordinate",
+    "Ring is not closed",
+]
+
+
+@pytest.mark.parametrize("motivo", MOTIVOS_GEOS)
+def test_todos_los_motivos_de_geos_salen_en_castellano(motivo):
+    texto = explicar_motivo_geos(f"{motivo}[577700 4455700]")
+    assert motivo not in texto
+    assert texto.count("no es válida") == 1
+    assert "en un punto en el punto" not in texto
+    assert texto.count("en el punto (577700, 4455700)") == 1
+
+
+def test_contorno_de_tres_vertices_se_explica_en_castellano():
+    # GEOS lee este anillo (A, B, A) y luego lo da por no válido con un motivo en inglés.
+    motivo = motivo_no_valida(
+        leer_wkt("POLYGON ((577700 4455700, 577800 4455700, 577700 4455700))")
+    )
+    assert motivo is not None
+    assert "menos de 3 vértices distintos" in motivo
+    assert "Too few" not in motivo
 
 
 def test_hueco_fuera_del_contorno():
