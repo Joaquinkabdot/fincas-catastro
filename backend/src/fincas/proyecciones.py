@@ -1,0 +1,316 @@
+"""Sistemas de coordenadas: lectura del CRS, paso a ETRS89, huso UTM y superficies.
+
+Decisiones clave (detalladas en el README):
+
+* Para pasar de cualquier CRS a ETRS89 (EPSG:4258) se usa la **mejor transformación
+  disponible para la zona de la finca**: ``TransformerGroup`` con área de interés. Sin área
+  de interés, la primera candidata para ED50 → ETRS89 es la de Francia, no la de España.
+* La rejilla NTv2 del IGN (``datos_proj/es_ign_SPED2ETV2.tif``) viene con el paquete, así que
+  para ED50 en la Península y Baleares se usa «ED50 to ETRS89 (12)», con 0,2 m de exactitud.
+* La superficie se mide en la proyección ETRS89 / UTM del huso donde cae el terreno
+  (EPSG:25828 a 25831) y se contrasta con la superficie geodésica sobre el elipsoide GRS80.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pyproj
+import shapely
+from pyproj import CRS, Geod, Transformer
+from pyproj.aoi import AreaOfInterest
+from pyproj.exceptions import CRSError, ProjError
+from pyproj.transformer import TransformerGroup
+from shapely.geometry.base import BaseGeometry
+
+from .errores import EntradaNoValida
+
+DIR_REJILLAS = Path(__file__).resolve().parent / "datos_proj"
+
+ETRS89 = CRS.from_epsg(4258)
+GEOD_GRS80 = Geod(ellps="GRS80")
+
+#: Husos UTM de España: 28 (Canarias) a 31 (Cataluña y Baleares).
+HUSO_MIN, HUSO_MAX = 28, 31
+
+#: Envolventes de España en ETRS89 (lon_min, lat_min, lon_max, lat_max), con algo de margen.
+ENVOLVENTES_ESPANA = (
+    (-9.6, 35.0, 4.6, 44.0),  # Península, Baleares, Ceuta, Melilla y plazas de soberanía
+    (-18.5, 27.4, -13.2, 29.6),  # Canarias
+)
+
+#: Al transformar, se añaden vértices a los lados más largos que esto (en metros) para que
+#: un lado recto en el sistema de origen siga su trazado real en el de destino.
+DENSIFICAR_CADA_M = 50.0
+
+MENSAJE_SIN_CRS = (
+    "No se indica el sistema de coordenadas (CRS). No lo suponemos: si nos equivocamos, la "
+    "finca se desplaza cientos de metros y se cruza con parcelas que no son. Indícalo con su "
+    "código EPSG, por ejemplo «EPSG:23030» (ED50, huso 30) o «EPSG:25830» (ETRS89, huso 30)."
+)
+
+_RE_SOLO_CODIGO = re.compile(r"^\d{4,6}$")
+
+
+def _registrar_rejillas() -> None:
+    """Añade al buscador de PROJ las rejillas que vienen con el paquete."""
+    actuales = pyproj.datadir.get_data_dir().split(os.pathsep)
+    if str(DIR_REJILLAS) not in actuales:
+        pyproj.datadir.append_data_dir(str(DIR_REJILLAS))
+
+
+_registrar_rejillas()
+
+
+# ---------------------------------------------------------------------------
+# Sistema de coordenadas de entrada
+# ---------------------------------------------------------------------------
+
+
+def leer_crs(texto: str | None) -> CRS:
+    """Interpreta el CRS indicado por el usuario o lanza :class:`EntradaNoValida`."""
+    if texto is None or not str(texto).strip():
+        raise EntradaNoValida(MENSAJE_SIN_CRS)
+    texto = str(texto).strip()
+    if len(texto) > 5000:
+        raise EntradaNoValida("El sistema de coordenadas indicado es demasiado largo.")
+    entrada = f"EPSG:{texto}" if _RE_SOLO_CODIGO.match(texto) else texto
+    try:
+        crs = CRS.from_user_input(entrada)
+    except CRSError as error:
+        raise EntradaNoValida(
+            f"No reconocemos el sistema de coordenadas «{texto}». Indícalo con su código "
+            "EPSG, por ejemplo «EPSG:25830»."
+        ) from error
+    if crs.is_geocentric or not (crs.is_geographic or crs.is_projected):
+        raise EntradaNoValida(
+            f"El sistema «{texto}» no sirve para situar una finca: tiene que ser un sistema "
+            "geográfico (grados) o proyectado (metros)."
+        )
+    return crs
+
+
+def nombre_crs(crs: CRS) -> str:
+    """Código corto (``EPSG:23030``) si lo tiene; si no, el nombre del CRS."""
+    autoridad = crs.to_authority()
+    return f"{autoridad[0]}:{autoridad[1]}" if autoridad else crs.name
+
+
+# ---------------------------------------------------------------------------
+# Paso a ETRS89
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Transformacion:
+    """Qué transformación se usó para llevar la finca a ETRS89 y con qué exactitud."""
+
+    descripcion: str
+    precision_m: float | None
+    mejor_posible: bool
+    no_disponible: str | None = None
+
+    def como_dict(self) -> dict:
+        return {
+            "descripcion": self.descripcion,
+            "precision_m": self.precision_m,
+            "mejor_posible": self.mejor_posible,
+            "no_disponible": self.no_disponible,
+        }
+
+
+def pasar_a_etrs89(
+    geometria: BaseGeometry, crs: CRS, densificar_m: float | None = DENSIFICAR_CADA_M
+) -> tuple[BaseGeometry, Transformacion]:
+    """Lleva la geometría a ETRS89 en grados (x = longitud, y = latitud).
+
+    Las coordenadas de entrada se leen siempre como (x, y): este y norte en un sistema
+    proyectado, longitud y latitud en uno geográfico, como en WKT, GeoJSON o PostGIS.
+    Con ``densificar_m=None`` no se añaden vértices (útil para comparar vértice a vértice).
+    """
+    _comprobar_rango_si_grados(geometria, crs)
+    oeste, sur, este, norte = _envolvente_aproximada(geometria, crs)
+    _comprobar_en_espana((oeste, sur, este, norte), crs)
+
+    grupo = TransformerGroup(
+        crs,
+        ETRS89,
+        always_xy=True,
+        area_of_interest=AreaOfInterest(oeste, sur, este, norte),
+        allow_ballpark=False,
+    )
+    if not grupo.transformers:
+        raise EntradaNoValida(
+            f"No conocemos una transformación fiable de {nombre_crs(crs)} a ETRS89 para esta "
+            "zona. Convierte la geometría a ETRS89 (por ejemplo EPSG:25830) y vuelve a darla de alta."
+        )
+
+    densa = geometria if densificar_m is None else _densificar(geometria, crs, densificar_m)
+    for posicion, candidato in enumerate(grupo.transformers):
+        try:
+            resultado = transformar(densa, candidato)
+        except ProjError:
+            continue  # p. ej. un vértice queda fuera de la rejilla: se prueba la siguiente
+        no_disponible = None
+        if not grupo.best_available and grupo.unavailable_operations:
+            operacion = grupo.unavailable_operations[0]
+            rejillas = ", ".join(r.short_name for r in operacion.grids if not r.available)
+            no_disponible = f"{operacion.name} (falta {rejillas or 'un recurso'})"
+        transformacion = Transformacion(
+            descripcion=candidato.description,
+            precision_m=_precision(candidato.accuracy),
+            mejor_posible=grupo.best_available and posicion == 0,
+            no_disponible=no_disponible,
+        )
+        _comprobar_en_espana(resultado.bounds, crs)
+        return resultado, transformacion
+
+    raise EntradaNoValida(
+        f"No se pudieron transformar las coordenadas desde {nombre_crs(crs)} a ETRS89. "
+        "Revisa que el sistema de coordenadas sea el correcto."
+    )
+
+
+def transformar(geometria: BaseGeometry, transformer: Transformer) -> BaseGeometry:
+    """Aplica un ``Transformer`` (con ``always_xy``) a todos los vértices.
+
+    Lanza ``ProjError`` si algún vértice no se puede transformar.
+    """
+
+    def _aplicar(coordenadas: np.ndarray) -> np.ndarray:
+        x, y = transformer.transform(coordenadas[:, 0], coordenadas[:, 1], errcheck=True)
+        return np.column_stack((x, y))
+
+    resultado = shapely.transform(geometria, _aplicar)
+    if not np.isfinite(shapely.get_coordinates(resultado)).all():
+        raise ProjError("coordenadas no finitas tras transformar")
+    return resultado
+
+
+def _precision(exactitud: float | None) -> float | None:
+    if exactitud is None or exactitud < 0:
+        return None  # PROJ usa -1 para «desconocida»
+    return float(exactitud)
+
+
+def _densificar(geometria: BaseGeometry, crs: CRS, cada_m: float) -> BaseGeometry:
+    if crs.is_geographic:
+        paso = cada_m / 111_000.0  # un grado de latitud son unos 111 km
+    else:
+        metros_por_unidad = crs.axis_info[0].unit_conversion_factor if crs.axis_info else 1.0
+        paso = cada_m / (metros_por_unidad or 1.0)
+    return shapely.segmentize(geometria, paso)
+
+
+def _comprobar_rango_si_grados(geometria: BaseGeometry, crs: CRS) -> None:
+    if not crs.is_geographic:
+        return
+    minx, miny, maxx, maxy = geometria.bounds
+    if minx < -180 or maxx > 180 or miny < -90 or maxy > 90:
+        raise EntradaNoValida(
+            f"El sistema indicado ({nombre_crs(crs)}) va en grados, pero las coordenadas no "
+            "parecen grados (la longitud va de -180 a 180 y la latitud de -90 a 90). "
+            "¿Seguro que el sistema de coordenadas es el correcto?"
+        )
+
+
+def _envolvente_aproximada(geometria: BaseGeometry, crs: CRS) -> tuple[float, float, float, float]:
+    """Envolvente en grados ETRS89 para elegir la transformación (cualquier método vale aquí)."""
+    try:
+        transformer = Transformer.from_crs(crs, ETRS89, always_xy=True)
+        envolvente = transformer.transform_bounds(*geometria.bounds, densify_pts=21, errcheck=True)
+    except ProjError as error:
+        raise EntradaNoValida(
+            f"Las coordenadas no tienen sentido en el sistema {nombre_crs(crs)}. "
+            "Revisa que el sistema de coordenadas sea el correcto."
+        ) from error
+    if not np.isfinite(envolvente).all():
+        raise EntradaNoValida(
+            f"Las coordenadas no tienen sentido en el sistema {nombre_crs(crs)}. "
+            "Revisa que el sistema de coordenadas sea el correcto."
+        )
+    return envolvente
+
+
+def _comprobar_en_espana(envolvente: tuple[float, float, float, float], crs: CRS) -> None:
+    oeste, sur, este, norte = envolvente
+    for lon_min, lat_min, lon_max, lat_max in ENVOLVENTES_ESPANA:
+        if oeste >= lon_min and este <= lon_max and sur >= lat_min and norte <= lat_max:
+            return
+    pista = (
+        " Si son grados, el orden es longitud y después latitud."
+        if crs.is_geographic
+        else " Un sistema equivocado (o el huso equivocado) desplaza la finca a otro lugar."
+    )
+    raise EntradaNoValida(
+        f"Con el sistema {nombre_crs(crs)} la finca queda fuera de España "
+        f"(cerca de latitud {(sur + norte) / 2:.4f}, longitud {(oeste + este) / 2:.4f}). "
+        f"Revisa que el sistema de coordenadas sea el correcto.{pista}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Huso UTM y superficies
+# ---------------------------------------------------------------------------
+
+
+def huso_utm(longitud: float) -> int:
+    """Huso UTM de una longitud, limitado a los husos de España (28-31).
+
+    El oeste de El Hierro cae técnicamente en el huso 27, pero toda Canarias se trabaja
+    oficialmente en el 28.
+    """
+    huso = math.floor((longitud + 180.0) / 6.0) + 1
+    return min(max(huso, HUSO_MIN), HUSO_MAX)
+
+
+def epsg_utm(huso: int) -> int:
+    """Código EPSG de ETRS89 / UTM para el huso (25828 ... 25831)."""
+    return 25800 + huso
+
+
+@lru_cache(maxsize=8)
+def _transformer_a_utm(huso: int) -> Transformer:
+    return Transformer.from_crs(ETRS89, CRS.from_epsg(epsg_utm(huso)), always_xy=True)
+
+
+@lru_cache(maxsize=8)
+def _transformer_desde_utm(huso: int) -> Transformer:
+    return Transformer.from_crs(CRS.from_epsg(epsg_utm(huso)), ETRS89, always_xy=True)
+
+
+def a_utm(geometria_etrs89: BaseGeometry, huso: int) -> BaseGeometry:
+    """Proyecta una geometría en grados ETRS89 a ETRS89 / UTM del huso (sin cambio de datum)."""
+    return transformar(geometria_etrs89, _transformer_a_utm(huso))
+
+
+def desde_utm(geometria_utm: BaseGeometry, huso: int) -> BaseGeometry:
+    """Inversa de :func:`a_utm`."""
+    return transformar(geometria_utm, _transformer_desde_utm(huso))
+
+
+def superficie_geodesica_m2(geometria_etrs89: BaseGeometry) -> float:
+    """Superficie sobre el elipsoide GRS80 (huecos restados), en m².
+
+    Se calcula anillo a anillo con valor absoluto para no depender del sentido de giro.
+    """
+    total = 0.0
+    for parte in shapely.get_parts(geometria_etrs89):
+        if parte.geom_type == "Polygon":
+            total += abs(_area_anillo(parte.exterior))
+            total -= sum(abs(_area_anillo(hueco)) for hueco in parte.interiors)
+        elif parte.geom_type in ("MultiPolygon", "GeometryCollection"):
+            total += superficie_geodesica_m2(parte)
+    return total
+
+
+def _area_anillo(anillo) -> float:
+    longitudes, latitudes = anillo.coords.xy
+    area, _perimetro = GEOD_GRS80.polygon_area_perimeter(longitudes, latitudes)
+    return area

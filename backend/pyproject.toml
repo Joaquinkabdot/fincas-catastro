@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fincas"
+version = "0.1.0"
+description = "Alta de fincas forestales y cruce con el Catastro (prueba técnica Full Stack)"
+requires-python = ">=3.11"
+dependencies = [
+  "defusedxml==0.7.1",
+  "fastapi==0.168.2",
+  "httpx==0.29.0",
+  "psycopg[binary]==3.3.10",
+  "pydantic==2.14.4",
+  "pyproj==3.8.0",
+  "shapely==2.2.0",
+  "sqlalchemy==2.1.10",
+  "uvicorn==0.58.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "ruff==0.17.8",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+fincas = ["datos_proj/*.tif", "datos_proj/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = [
+  # Aviso de Starlette sobre su TestClient basado en httpx; no afecta a la aplicación.
+  "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# E501: el formateador ya ajusta el código; los textos largos para el usuario no se parten.
+# RUF001-003: los textos en español llevan comillas «» y caracteres que ruff confunde.
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]

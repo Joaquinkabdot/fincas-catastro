@@ -1,0 +1,146 @@
+import math
+
+import pytest
+import shapely
+from pyproj.transformer import TransformerGroup
+from shapely import wkt
+
+from fincas.errores import EntradaNoValida
+from fincas.proyecciones import (
+    MENSAJE_SIN_CRS,
+    a_utm,
+    huso_utm,
+    leer_crs,
+    pasar_a_etrs89,
+    superficie_geodesica_m2,
+)
+
+from .utiles import PINAREJOS_WKT
+
+
+@pytest.mark.parametrize("texto", [None, "", "   "])
+def test_sin_crs_se_rechaza_sin_suponer_ninguno(texto):
+    with pytest.raises(EntradaNoValida) as error:
+        leer_crs(texto)
+    assert str(error.value) == MENSAJE_SIN_CRS
+
+
+@pytest.mark.parametrize(
+    "texto", ["EPSG:23030", "epsg:23030", "23030", "urn:ogc:def:crs:EPSG::23030"]
+)
+def test_formas_de_indicar_el_crs(texto):
+    assert leer_crs(texto).to_epsg() == 23030
+
+
+@pytest.mark.parametrize("texto", ["EPSG:999999", "no es un crs", "EPSG:4978"])
+def test_crs_desconocido_o_que_no_sirve(texto):
+    with pytest.raises(EntradaNoValida):
+        leer_crs(texto)
+
+
+def test_ed50_a_etrs89_usa_la_rejilla_del_ign():
+    _geometria, transformacion = pasar_a_etrs89(wkt.loads(PINAREJOS_WKT), leer_crs("EPSG:23030"))
+    assert "ED50 to ETRS89 (12)" in transformacion.descripcion
+    assert transformacion.precision_m == pytest.approx(0.2)
+    assert transformacion.mejor_posible is True
+
+
+def test_sin_area_de_interes_la_primera_candidata_no_es_la_de_espana():
+    """Por qué se pasa área de interés: si no, PROJ propone primero la transformación de Francia."""
+    grupo = TransformerGroup("EPSG:23030", "EPSG:25830", always_xy=True)
+    assert "Spain" not in grupo.transformers[0].area_of_use.name
+
+
+def test_desplazamiento_ed50_etrs89_de_unos_235_m():
+    original = wkt.loads(PINAREJOS_WKT)
+    etrs89, _ = pasar_a_etrs89(original, leer_crs("EPSG:23030"), densificar_m=None)
+    utm = a_utm(etrs89, 30)
+    for antes, despues in zip(
+        shapely.get_coordinates(original), shapely.get_coordinates(utm), strict=True
+    ):
+        assert math.dist(antes, despues) == pytest.approx(235.4, abs=0.2)
+
+
+def test_superficie_de_los_pinarejos_en_utm_y_geodesica():
+    etrs89, _ = pasar_a_etrs89(wkt.loads(PINAREJOS_WKT), leer_crs("EPSG:23030"))
+    utm = a_utm(etrs89, huso_utm(etrs89.centroid.x))
+    assert utm.area == pytest.approx(136_000.6, abs=0.5)
+    geodesica = superficie_geodesica_m2(etrs89)
+    # A 78 km del meridiano central, el factor de escala UTM (~0,99967) hace que el plano
+    # mida un 0,065 % menos que el elipsoide.
+    assert (geodesica - utm.area) / utm.area == pytest.approx(0.00065, abs=0.00005)
+
+
+@pytest.mark.parametrize(
+    ("longitud", "huso"),
+    [
+        (-2.08, 30),
+        (-7.62, 29),
+        (-16.39, 28),
+        (-18.1, 28),
+        (2.17, 31),
+        (4.2, 31),
+        (-3.0, 30),
+        (-6.0, 30),
+    ],
+)
+def test_huso_utm_del_terreno(longitud, huso):
+    assert huso_utm(longitud) == huso
+
+
+def test_grados_en_orden_longitud_latitud():
+    # El mismo cuadrado de ~100 m en ETRS89 geográfico (x = longitud, y = latitud).
+    cuadrado = shapely.box(-2.085, 40.249, -2.0838, 40.2499)
+    etrs89, transformacion = pasar_a_etrs89(cuadrado, leer_crs("EPSG:4258"))
+    assert etrs89.equals_exact(cuadrado, 1e-9) or shapely.equals(etrs89, cuadrado)
+    assert transformacion.precision_m in (0.0, None)
+
+
+def test_latitud_y_longitud_al_reves_queda_fuera_de_espana():
+    al_reves = shapely.box(40.249, -2.085, 40.2499, -2.0838)
+    with pytest.raises(EntradaNoValida, match=r"fuera de España.*longitud y después latitud"):
+        pasar_a_etrs89(al_reves, leer_crs("EPSG:4258"))
+
+
+def test_metros_declarados_como_grados():
+    with pytest.raises(EntradaNoValida, match="no parecen grados"):
+        pasar_a_etrs89(wkt.loads(PINAREJOS_WKT), leer_crs("EPSG:4258"))
+
+
+def test_huso_equivocado_cae_fuera_de_espana():
+    # Coordenadas del huso 30 declaradas en el huso 28: acaban en el Atlántico.
+    with pytest.raises(EntradaNoValida, match="fuera de España"):
+        pasar_a_etrs89(wkt.loads(PINAREJOS_WKT), leer_crs("EPSG:25828"))
+
+
+def test_canarias_en_huso_28():
+    # Un cuadrado de 200 m en Tenerife, en ETRS89 / UTM 28 (EPSG:25828).
+    cuadrado = shapely.box(375_000, 3_146_000, 375_200, 3_146_200)
+    etrs89, _ = pasar_a_etrs89(cuadrado, leer_crs("EPSG:25828"))
+    assert huso_utm(etrs89.centroid.x) == 28
+    assert a_utm(etrs89, 28).area == pytest.approx(40_000, rel=1e-6)
+
+
+def test_wgs84_y_web_mercator_tambien_valen():
+    cuadrado = shapely.box(-2.085, 40.249, -2.0838, 40.2499)
+    etrs89, transformacion = pasar_a_etrs89(cuadrado, leer_crs("EPSG:4326"))
+    assert etrs89.distance(cuadrado) < 1e-5
+    assert transformacion.precision_m is not None
+
+
+def test_superficie_geodesica_resta_huecos_sea_cual_sea_el_sentido():
+    exterior = [(-2.09, 40.24), (-2.08, 40.24), (-2.08, 40.25), (-2.09, 40.25), (-2.09, 40.24)]
+    hueco = [
+        (-2.087, 40.243),
+        (-2.083, 40.243),
+        (-2.083, 40.247),
+        (-2.087, 40.247),
+        (-2.087, 40.243),
+    ]
+    con_hueco = shapely.Polygon(exterior, [hueco])
+    sin_hueco = shapely.Polygon(exterior)
+    solo_hueco = shapely.Polygon(hueco)
+    girado = shapely.Polygon(exterior[::-1], [hueco[::-1]])
+    esperado = superficie_geodesica_m2(sin_hueco) - superficie_geodesica_m2(solo_hueco)
+    assert superficie_geodesica_m2(con_hueco) == pytest.approx(esperado)
+    assert superficie_geodesica_m2(girado) == pytest.approx(esperado)
