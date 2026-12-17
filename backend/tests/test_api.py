@@ -1,6 +1,7 @@
 """Contrato de la API y su reacción a los fallos del Catastro (con un Catastro falso)."""
 
 import time
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -71,6 +72,17 @@ def test_listado_y_detalle(api):
 
 def test_listado_vacio(api):
     assert api.get("/fincas").json() == []
+
+
+def test_las_fechas_llevan_zona_horaria(api):
+    """SQLite no guarda la zona: sin ella, el navegador tomaría la hora UTC por hora local."""
+    creada = api.post("/fincas", json=PINAREJOS).json()
+    leida = api.get(f"/fincas/{creada['id']}").json()
+    (fila,) = api.get("/fincas").json()
+    fechas = [leida["creada_en"], leida["actualizada_en"], leida["capas"][0]["consultada_en"]]
+    for fecha in [*fechas, fila["creada_en"]]:
+        assert datetime.fromisoformat(fecha).utcoffset() == timedelta(0), fecha
+    assert leida["creada_en"] == creada["creada_en"] == fila["creada_en"]
 
 
 @pytest.mark.parametrize("finca_id", ["999999", "0", "abc", "1.5", "-1", "99999999999999999999"])

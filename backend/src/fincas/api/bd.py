@@ -11,15 +11,33 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, Engine, Float, Integer, String, Text, create_engine
+from sqlalchemy import JSON, DateTime, Dialect, Engine, Float, Integer, String, Text, create_engine
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.types import TypeDecorator
 
 JSONVariante = JSON().with_variant(JSONB(), "postgresql")
 
 
 def _ahora() -> datetime:
     return datetime.now(UTC)
+
+
+class FechaUTC(TypeDecorator[datetime]):
+    """Fecha con zona horaria, guardada siempre en UTC.
+
+    PostgreSQL guarda la zona; SQLite no, y devuelve fechas «sin zona» que la API
+    serializaría sin ``Z`` y el navegador tomaría por hora local. Al leer se marcan como UTC.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, valor: datetime | None, dialect: Dialect) -> datetime | None:
+        return valor.astimezone(UTC) if valor is not None and valor.tzinfo else valor
+
+    def process_result_value(self, valor: datetime | None, dialect: Dialect) -> datetime | None:
+        return valor.replace(tzinfo=UTC) if valor is not None and valor.tzinfo is None else valor
 
 
 class Base(DeclarativeBase):
@@ -42,10 +60,8 @@ class FincaBD(Base):
     transformacion: Mapped[dict] = mapped_column(JSONVariante)
     parcelas: Mapped[list] = mapped_column(JSONVariante, default=list)
     capas: Mapped[list] = mapped_column(JSONVariante, default=list)
-    creada_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_ahora)
-    actualizada_en: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_ahora, onupdate=_ahora
-    )
+    creada_en: Mapped[datetime] = mapped_column(FechaUTC, default=_ahora)
+    actualizada_en: Mapped[datetime] = mapped_column(FechaUTC, default=_ahora, onupdate=_ahora)
 
 
 def normalizar_url(url: str) -> str:
