@@ -33,85 +33,113 @@
         "refcat": "16255A50900041",
         "dentro_m2": 27651.42,
         "parcela_calculada_m2": 49147.73,
-        "parcela_catastro_m2": 49147.0
+        "parcela_catastro_m2": 49147.0,
+        "ruido_redondeo_m2": 7.91,
+        "diferencia_en_sigmas": 0.1
       },
       {
         "refcat": "16255A50900027",
         "dentro_m2": 19451.49,
         "parcela_calculada_m2": 48992.51,
-        "parcela_catastro_m2": 48981.0
+        "parcela_catastro_m2": 48981.0,
+        "ruido_redondeo_m2": 10.78,
+        "diferencia_en_sigmas": 1.1
       },
       {
         "refcat": "16255A50909011",
         "dentro_m2": 16970.87,
         "parcela_calculada_m2": 97590.0,
-        "parcela_catastro_m2": 97595.0
+        "parcela_catastro_m2": 97595.0,
+        "ruido_redondeo_m2": 11.04,
+        "diferencia_en_sigmas": -0.5
       },
       {
         "refcat": "16255A50900048",
         "dentro_m2": 14590.08,
         "parcela_calculada_m2": 14642.95,
-        "parcela_catastro_m2": 14643.0
+        "parcela_catastro_m2": 14643.0,
+        "ruido_redondeo_m2": 6.2,
+        "diferencia_en_sigmas": 0.0
       },
       {
         "refcat": "16255A50900049",
         "dentro_m2": 13255.14,
         "parcela_calculada_m2": 14393.01,
-        "parcela_catastro_m2": 14400.0
+        "parcela_catastro_m2": 14400.0,
+        "ruido_redondeo_m2": 6.72,
+        "diferencia_en_sigmas": -1.0
       },
       {
         "refcat": "16255A50900043",
         "dentro_m2": 13144.49,
         "parcela_calculada_m2": 13144.49,
-        "parcela_catastro_m2": 13140.0
+        "parcela_catastro_m2": 13140.0,
+        "ruido_redondeo_m2": 6.41,
+        "diferencia_en_sigmas": 0.7
       },
       {
         "refcat": "16255A50900026",
         "dentro_m2": 10919.87,
         "parcela_calculada_m2": 20952.55,
-        "parcela_catastro_m2": 20946.0
+        "parcela_catastro_m2": 20946.0,
+        "ruido_redondeo_m2": 9.19,
+        "diferencia_en_sigmas": 0.7
       },
       {
         "refcat": "16255A50900042",
         "dentro_m2": 6885.4,
         "parcela_calculada_m2": 6885.4,
-        "parcela_catastro_m2": 6886.0
+        "parcela_catastro_m2": 6886.0,
+        "ruido_redondeo_m2": 6.18,
+        "diferencia_en_sigmas": -0.1
       },
       {
         "refcat": "16255A50900050",
         "dentro_m2": 5919.11,
         "parcela_calculada_m2": 16359.96,
-        "parcela_catastro_m2": 16359.0
+        "parcela_catastro_m2": 16359.0,
+        "ruido_redondeo_m2": 7.45,
+        "diferencia_en_sigmas": 0.1
       },
       {
         "refcat": "16255A50900025",
         "dentro_m2": 3674.12,
         "parcela_calculada_m2": 27161.24,
-        "parcela_catastro_m2": 27170.0
+        "parcela_catastro_m2": 27170.0,
+        "ruido_redondeo_m2": 8.15,
+        "diferencia_en_sigmas": -1.1
       },
       {
         "refcat": "16255A50909015",
         "dentro_m2": 2984.33,
         "parcela_calculada_m2": 26670.59,
-        "parcela_catastro_m2": 26666.0
+        "parcela_catastro_m2": 26666.0,
+        "ruido_redondeo_m2": 7.31,
+        "diferencia_en_sigmas": 0.6
       },
       {
         "refcat": "16255A50900051",
         "dentro_m2": 208.69,
         "parcela_calculada_m2": 20380.22,
-        "parcela_catastro_m2": 20382.0
+        "parcela_catastro_m2": 20382.0,
+        "ruido_redondeo_m2": 6.07,
+        "diferencia_en_sigmas": -0.3
       },
       {
         "refcat": "16255A51000079",
         "dentro_m2": 182.93,
         "parcela_calculada_m2": 10351.62,
-        "parcela_catastro_m2": 10350.0
+        "parcela_catastro_m2": 10350.0,
+        "ruido_redondeo_m2": 3.62,
+        "diferencia_en_sigmas": 0.4
       },
       {
         "refcat": "16255A51000080",
         "dentro_m2": 162.66,
         "parcela_calculada_m2": 20682.18,
-        "parcela_catastro_m2": 20678.0
+        "parcela_catastro_m2": 20678.0,
+        "ruido_redondeo_m2": 4.2,
+        "diferencia_en_sigmas": 1.0
       }
     ]
   },
@@ -155,6 +183,8 @@
       "diferencia_utm_m2": 3.72,
       "diferencia_utm_pct": 0.0202,
       "diferencia_geodesica_pct": 0.069,
+      "ruido_redondeo_m2": 2.71,
+      "diferencia_en_sigmas": 1.4,
       "superficie_en_cada_huso_m2": {
         "EPSG:25828": 18571.84,
         "EPSG:25829": 18412.72,
@@ -176,6 +206,8 @@
       "diferencia_utm_m2": 21.31,
       "diferencia_utm_pct": 0.0011,
       "diferencia_geodesica_pct": 0.0351,
+      "ruido_redondeo_m2": 20.96,
+      "diferencia_en_sigmas": 1.0,
       "superficie_en_cada_huso_m2": {
         "EPSG:25828": 1944105.31,
         "EPSG:25829": 1968548.92,
@@ -190,6 +222,7 @@
     "superficie_sin_reparar": 0.0,
     "superficie_make_valid": 45000.0,
     "superficie_buffer_0": 22500.0,
+    "superficie_envolvente_convexa": 90000.0,
     "nota": "En unidades del plano de las coordenadas (serían m² si fueran UTM): solo ilustran que cada reparación da una superficie distinta."
   }
 }

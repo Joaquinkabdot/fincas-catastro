@@ -17,6 +17,7 @@ import math
 import sys
 from pathlib import Path
 
+import numpy as np
 import shapely
 from pyproj.aoi import AreaOfInterest
 from pyproj.transformer import TransformerGroup
@@ -58,6 +59,11 @@ FINCA_DUDOSA = (
 DECIMALES_HA = 4  # 0,0001 ha = 1 m²
 DECIMALES_PCT = 4
 DECIMALES_M2 = 1
+
+#: El WFS del Catastro publica las coordenadas en grados con 6 decimales (unos 10 cm).
+DECIMALES_CATASTRO = 6
+SIMULACIONES_REDONDEO = 300
+SEMILLA_REDONDEO = 2026
 
 
 def calcular(cliente: ClienteCatastro) -> tuple[dict, dict]:
@@ -156,6 +162,12 @@ def _detalle_finca(finca: FincaPreparada, capa: CapaCatastro) -> dict:
                 "dentro_m2": round(p.superficie_dentro_m2, 2),
                 "parcela_calculada_m2": round(p.superficie_parcela_m2, 2),
                 "parcela_catastro_m2": p.superficie_catastro_m2,
+                **_contraste_con_catastro(
+                    p.geometria_parcela,
+                    finca.huso,
+                    p.superficie_parcela_m2,
+                    p.superficie_catastro_m2,
+                ),
             }
             for p in capa.parcelas
         ],
@@ -227,11 +239,59 @@ def _detalle_parcela(parcela: ParcelaCatastro, superficie: float, huso: int) -> 
         "diferencia_geodesica_pct": (
             round((geodesica - declarada) / declarada * 100, 4) if declarada else None
         ),
+        **_contraste_con_catastro(parcela.geometria, huso, superficie, declarada),
         "superficie_en_cada_huso_m2": {
             f"EPSG:{epsg_utm(h)}": round(a_utm(parcela.geometria, h).area, 2)
             for h in range(HUSO_MIN, HUSO_MAX + 1)
         },
     }
+
+
+def _contraste_con_catastro(
+    geometria: BaseGeometry, huso: int, calculada: float, declarada: float | None
+) -> dict:
+    """La diferencia con cp:areaValue, comparada con el ruido que mete el redondeo."""
+    ruido = ruido_por_redondeo_m2(geometria, huso)
+    return {
+        "ruido_redondeo_m2": round(ruido, 2),
+        "diferencia_en_sigmas": (
+            round((calculada - declarada) / ruido, 1) + 0.0  # + 0.0 evita un «-0.0»
+            if declarada and ruido
+            else None
+        ),
+    }
+
+
+def ruido_por_redondeo_m2(geometria_etrs89: BaseGeometry, huso: int) -> float:
+    """Cuánto varía la superficie solo porque el Catastro publica los vértices con 6 decimales.
+
+    Cada coordenada publicada puede estar hasta medio millonésimo de grado (unos 5 cm) lejos
+    de la que tiene el Catastro. Se recalcula la superficie moviendo cada vértice al azar dentro
+    de ese margen y se devuelve la desviación típica, en m². La semilla es fija, así que el
+    resultado es siempre el mismo.
+    """
+    rng = np.random.default_rng(SEMILLA_REDONDEO)
+    margen = 0.5 * 10.0**-DECIMALES_CATASTRO
+
+    def mover(anillo) -> np.ndarray:
+        puntos = np.asarray(anillo.coords)[:-1]
+        puntos = puntos + rng.uniform(-margen, margen, size=puntos.shape)
+        return np.vstack([puntos, puntos[:1]])  # el anillo sigue cerrado
+
+    poligonos = [p for p in shapely.get_parts(geometria_etrs89) if p.geom_type == "Polygon"]
+    superficies = [
+        a_utm(
+            shapely.MultiPolygon(
+                [
+                    shapely.Polygon(mover(p.exterior), [mover(h) for h in p.interiors])
+                    for p in poligonos
+                ]
+            ),
+            huso,
+        ).area
+        for _ in range(SIMULACIONES_REDONDEO)
+    ]
+    return float(np.std(superficies))
 
 
 def _detalle_dudosa() -> dict:
@@ -243,6 +303,8 @@ def _detalle_dudosa() -> dict:
         "superficie_sin_reparar": round(lazo.area, 2),
         "superficie_make_valid": round(shapely.make_valid(lazo).area, 2),
         "superficie_buffer_0": round(lazo.buffer(0).area, 2),
+        # Los 4 vértices son las esquinas de un cuadrado de 300 x 300 con dos intercambiados.
+        "superficie_envolvente_convexa": round(lazo.convex_hull.area, 2),
         "nota": "En unidades del plano de las coordenadas (serían m² si fueran UTM): solo "
         "ilustran que cada reparación da una superficie distinta.",
     }
@@ -299,11 +361,19 @@ def _imprimir_resumen(resultados: dict, detalle: dict) -> None:
         f"suma ha_dentro {finca['suma_ha_dentro']:.4f} ha"
     )
     for refcat, datos in resultados["otras_parcelas"].items():
+        otra = detalle["otras_parcelas"][refcat]
         print(
             f"3) {refcat}: calculada {datos['superficie_calculada_m2']} m², Catastro "
-            f"{datos['superficie_catastro_m2']} m² "
-            f"({detalle['otras_parcelas'][refcat]['diferencia_utm_pct']:+.4f} %)"
+            f"{datos['superficie_catastro_m2']} m² ({otra['diferencia_utm_pct']:+.4f} %, "
+            f"{otra['diferencia_en_sigmas']:+.1f} σ del redondeo de las coordenadas)"
         )
+    sigmas = [p["diferencia_en_sigmas"] for p in finca["parcelas"]] + [
+        o["diferencia_en_sigmas"] for o in detalle["otras_parcelas"].values()
+    ]
+    print(
+        f"   En las {len(sigmas)} parcelas, la diferencia con cp:areaValue está dentro de "
+        f"±{max(abs(s) for s in sigmas):.1f} σ del redondeo a {DECIMALES_CATASTRO} decimales."
+    )
     print(f"4) Finca dudosa aceptada: {resultados['finca_dudosa']['aceptada']}")
 
 

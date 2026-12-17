@@ -6,10 +6,28 @@ import shutil
 import pytest
 
 from fincas import parte_a
+from fincas.analisis import superficie_parcela_m2
+from fincas.catastro import interpretar_respuesta
 
-from .utiles import RAIZ_REPO
+from .utiles import RAIZ_REPO, fixture
 
 RESULTADOS = RAIZ_REPO / "resultados.json"
+DETALLE = RAIZ_REPO / "datos" / "parte_a_detalle.json"
+
+
+def _iguales(a, b, tolerancia: float = 0.011) -> bool:
+    """Compara JSON admitiendo diferencias de redondeo en los números (otra plataforma)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_iguales(a[k], b[k], tolerancia) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(
+            _iguales(x, y, tolerancia) for x, y in zip(a, b, strict=True)
+        )
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, int | float) and isinstance(b, int | float):
+        return abs(a - b) <= tolerancia
+    return a == b
 
 
 @pytest.fixture(scope="module")
@@ -49,3 +67,18 @@ def test_se_reproduce_sin_red_con_las_respuestas_guardadas(tmp_path):
     assert json.loads(salida.read_text(encoding="utf-8")) == json.loads(
         RESULTADOS.read_text(encoding="utf-8")
     )
+    # Las cifras que cita RESULTADOS.md salen de este fichero: también tiene que reproducirse.
+    assert _iguales(
+        json.loads((datos / "parte_a_detalle.json").read_text(encoding="utf-8")),
+        json.loads(DETALLE.read_text(encoding="utf-8")),
+    )
+
+
+def test_el_redondeo_de_las_coordenadas_explica_la_diferencia_con_el_catastro():
+    parcela = interpretar_respuesta(200, fixture("refcat_27023A14100219.xml")).parcelas[0]
+    superficie, huso = superficie_parcela_m2(parcela)
+    ruido = parte_a.ruido_por_redondeo_m2(parcela.geometria, huso)
+    # 86 vértices publicados con 6 decimales: unos 3 m² de incertidumbre en 1,8 ha.
+    assert 2.0 < ruido < 3.5
+    assert abs(superficie - parcela.superficie_catastro_m2) < 2 * ruido
+    assert parte_a.ruido_por_redondeo_m2(parcela.geometria, huso) == ruido  # semilla fija
