@@ -25,6 +25,9 @@ dev = [
   "ruff==0.17.8",
 ]
 
+[project.scripts]
+fincas-parte-a = "fincas.parte_a:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

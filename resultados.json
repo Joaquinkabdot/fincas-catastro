@@ -1,0 +1,104 @@
+{
+  "superficie_ha": 13.6001,
+  "parcelas": [
+    {
+      "refcat": "16255A50900041",
+      "ha_dentro": 2.7651,
+      "pct_finca": 20.3318,
+      "pct_parcela": 56.2618
+    },
+    {
+      "refcat": "16255A50900027",
+      "ha_dentro": 1.9451,
+      "pct_finca": 14.3025,
+      "pct_parcela": 39.703
+    },
+    {
+      "refcat": "16255A50909011",
+      "ha_dentro": 1.6971,
+      "pct_finca": 12.4785,
+      "pct_parcela": 17.39
+    },
+    {
+      "refcat": "16255A50900048",
+      "ha_dentro": 1.459,
+      "pct_finca": 10.7279,
+      "pct_parcela": 99.6389
+    },
+    {
+      "refcat": "16255A50900049",
+      "ha_dentro": 1.3255,
+      "pct_finca": 9.7464,
+      "pct_parcela": 92.0943
+    },
+    {
+      "refcat": "16255A50900043",
+      "ha_dentro": 1.3144,
+      "pct_finca": 9.665,
+      "pct_parcela": 100.0
+    },
+    {
+      "refcat": "16255A50900026",
+      "ha_dentro": 1.092,
+      "pct_finca": 8.0293,
+      "pct_parcela": 52.1171
+    },
+    {
+      "refcat": "16255A50900042",
+      "ha_dentro": 0.6885,
+      "pct_finca": 5.0628,
+      "pct_parcela": 100.0
+    },
+    {
+      "refcat": "16255A50900050",
+      "ha_dentro": 0.5919,
+      "pct_finca": 4.3523,
+      "pct_parcela": 36.1805
+    },
+    {
+      "refcat": "16255A50900025",
+      "ha_dentro": 0.3674,
+      "pct_finca": 2.7015,
+      "pct_parcela": 13.5271
+    },
+    {
+      "refcat": "16255A50909015",
+      "ha_dentro": 0.2984,
+      "pct_finca": 2.1943,
+      "pct_parcela": 11.1896
+    },
+    {
+      "refcat": "16255A50900051",
+      "ha_dentro": 0.0209,
+      "pct_finca": 0.1535,
+      "pct_parcela": 1.024
+    },
+    {
+      "refcat": "16255A51000079",
+      "ha_dentro": 0.0183,
+      "pct_finca": 0.1345,
+      "pct_parcela": 1.7671
+    },
+    {
+      "refcat": "16255A51000080",
+      "ha_dentro": 0.0163,
+      "pct_finca": 0.1196,
+      "pct_parcela": 0.7865
+    }
+  ],
+  "otras_parcelas": {
+    "27023A14100219": {
+      "superficie_calculada_m2": 18412.7,
+      "superficie_catastro_m2": 18409.0
+    },
+    "38043A01700438": {
+      "superficie_calculada_m2": 1944105.3,
+      "superficie_catastro_m2": 1944084.0
+    }
+  },
+  "finca_dudosa": {
+    "aceptada": false,
+    "superficie_ha": null,
+    "motivo": "La finca tiene 2 problemas: 1) No se indica el sistema de coordenadas (CRS). No lo suponemos: si nos equivocamos, la finca se desplaza cientos de metros y se cruza con parcelas que no son. Indícalo con su código EPSG, por ejemplo «EPSG:23030» (ED50, huso 30) o «EPSG:25830» (ETRS89, huso 30). 2) La geometría no es válida: el límite se cruza consigo mismo en el punto (578150, 4456150). No la corregimos automáticamente porque cualquier reparación cambiaría la superficie sin avisar; revisa el orden de los vértices."
+  }
+}

@@ -1,0 +1,195 @@
+{
+  "finca": {
+    "crs_origen": "EPSG:23030",
+    "transformacion": {
+      "descripcion": "Inverse of UTM zone 30N + ED50 to ETRS89 (12) (with axis order normalized for visualization)",
+      "precision_m": 0.2,
+      "mejor_posible": true,
+      "no_disponible": null
+    },
+    "comparacion_con_helmert": {
+      "helmert": "Inverse of UTM zone 30N + ED50 to ETRS89 (7) + UTM zone 30N",
+      "precision_helmert_m": 1.5,
+      "max_diferencia_m": 0.185,
+      "superficie_con_helmert_m2": 135999.51
+    },
+    "desplazamiento_ed50_etrs89_m": {
+      "min": 235.42,
+      "max": 235.42
+    },
+    "huso_utm": 30,
+    "crs_superficie": "EPSG:25830",
+    "superficie_utm_m2": 136000.6,
+    "superficie_geodesica_m2": 136089.15,
+    "diferencia_geodesica_pct": 0.0651,
+    "superficie_plano_ed50_m2": 136000.0,
+    "num_parcelas": 14,
+    "suma_pct_finca": 100.0,
+    "suma_ha_dentro": 13.60006,
+    "suma_ha_dentro_redondeadas": 13.5999,
+    "suma_pct_finca_redondeados": 99.9999,
+    "parcelas": [
+      {
+        "refcat": "16255A50900041",
+        "dentro_m2": 27651.42,
+        "parcela_calculada_m2": 49147.73,
+        "parcela_catastro_m2": 49147.0
+      },
+      {
+        "refcat": "16255A50900027",
+        "dentro_m2": 19451.49,
+        "parcela_calculada_m2": 48992.51,
+        "parcela_catastro_m2": 48981.0
+      },
+      {
+        "refcat": "16255A50909011",
+        "dentro_m2": 16970.87,
+        "parcela_calculada_m2": 97590.0,
+        "parcela_catastro_m2": 97595.0
+      },
+      {
+        "refcat": "16255A50900048",
+        "dentro_m2": 14590.08,
+        "parcela_calculada_m2": 14642.95,
+        "parcela_catastro_m2": 14643.0
+      },
+      {
+        "refcat": "16255A50900049",
+        "dentro_m2": 13255.14,
+        "parcela_calculada_m2": 14393.01,
+        "parcela_catastro_m2": 14400.0
+      },
+      {
+        "refcat": "16255A50900043",
+        "dentro_m2": 13144.49,
+        "parcela_calculada_m2": 13144.49,
+        "parcela_catastro_m2": 13140.0
+      },
+      {
+        "refcat": "16255A50900026",
+        "dentro_m2": 10919.87,
+        "parcela_calculada_m2": 20952.55,
+        "parcela_catastro_m2": 20946.0
+      },
+      {
+        "refcat": "16255A50900042",
+        "dentro_m2": 6885.4,
+        "parcela_calculada_m2": 6885.4,
+        "parcela_catastro_m2": 6886.0
+      },
+      {
+        "refcat": "16255A50900050",
+        "dentro_m2": 5919.11,
+        "parcela_calculada_m2": 16359.96,
+        "parcela_catastro_m2": 16359.0
+      },
+      {
+        "refcat": "16255A50900025",
+        "dentro_m2": 3674.12,
+        "parcela_calculada_m2": 27161.24,
+        "parcela_catastro_m2": 27170.0
+      },
+      {
+        "refcat": "16255A50909015",
+        "dentro_m2": 2984.33,
+        "parcela_calculada_m2": 26670.59,
+        "parcela_catastro_m2": 26666.0
+      },
+      {
+        "refcat": "16255A50900051",
+        "dentro_m2": 208.69,
+        "parcela_calculada_m2": 20380.22,
+        "parcela_catastro_m2": 20382.0
+      },
+      {
+        "refcat": "16255A51000079",
+        "dentro_m2": 182.93,
+        "parcela_calculada_m2": 10351.62,
+        "parcela_catastro_m2": 10350.0
+      },
+      {
+        "refcat": "16255A51000080",
+        "dentro_m2": 162.66,
+        "parcela_calculada_m2": 20682.18,
+        "parcela_catastro_m2": 20678.0
+      }
+    ]
+  },
+  "sin_transformar": {
+    "estado": "ok",
+    "num_parcelas": 16,
+    "coinciden": [
+      "16255A50900027",
+      "16255A50900041",
+      "16255A50900042",
+      "16255A50900043",
+      "16255A50900048",
+      "16255A50909011"
+    ],
+    "solo_sin_transformar": [
+      "16255A50900028",
+      "16255A50900029",
+      "16255A50900039",
+      "16255A50900040",
+      "16255A50901011",
+      "16255A50901012",
+      "16255A50909010",
+      "16255A51000081",
+      "16255A51000082",
+      "16255A51009006"
+    ],
+    "pct_finca_sobre_parcelas_correctas": 52.3
+  },
+  "otras_parcelas": {
+    "27023A14100219": {
+      "huso_utm": 29,
+      "centroide_lon_lat": [
+        -7.61965,
+        42.93001
+      ],
+      "vertices": 86,
+      "huecos": 0,
+      "superficie_utm_m2": 18412.72,
+      "superficie_geodesica_m2": 18421.7,
+      "superficie_catastro_m2": 18409.0,
+      "diferencia_utm_m2": 3.72,
+      "diferencia_utm_pct": 0.0202,
+      "diferencia_geodesica_pct": 0.069,
+      "superficie_en_cada_huso_m2": {
+        "EPSG:25828": 18571.84,
+        "EPSG:25829": 18412.72,
+        "EPSG:25830": 18471.43,
+        "EPSG:25831": 18749.54
+      }
+    },
+    "38043A01700438": {
+      "huso_utm": 28,
+      "centroide_lon_lat": [
+        -16.39443,
+        28.44603
+      ],
+      "vertices": 1209,
+      "huecos": 0,
+      "superficie_utm_m2": 1944105.31,
+      "superficie_geodesica_m2": 1944766.11,
+      "superficie_catastro_m2": 1944084.0,
+      "diferencia_utm_m2": 21.31,
+      "diferencia_utm_pct": 0.0011,
+      "diferencia_geodesica_pct": 0.0351,
+      "superficie_en_cada_huso_m2": {
+        "EPSG:25828": 1944105.31,
+        "EPSG:25829": 1968548.92,
+        "EPSG:25830": 2027764.65,
+        "EPSG:25831": 2125284.73
+      }
+    }
+  },
+  "finca_dudosa": {
+    "es_valida": false,
+    "motivo_geos": "Self-intersection[578150 4456150]",
+    "superficie_sin_reparar": 0.0,
+    "superficie_make_valid": 45000.0,
+    "superficie_buffer_0": 22500.0,
+    "nota": "En unidades del plano de las coordenadas (serían m² si fueran UTM): solo ilustran que cada reparación da una superficie distinta."
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "bbox_40.2477209_-2.0867928_40.2513662_-2.0814780.xml": {
+    "url": "http://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx?service=wfs&version=2&request=getfeature&typenames=cp%3ACadastralParcel&srsname=EPSG%3A%3A4258&bbox=40.2477209%2C-2.0867928%2C40.2513662%2C-2.0814780",
+    "consultado_en": "2026-12-17T18:56:26+00:00",
+    "http": 200,
+    "bytes": 43340,
+    "sha256": "b4e2b219b1862f4bc4212bf6f37c827691bfce842fd65d65d6eb6dd15eeb6567"
+  },
+  "bbox_40.2495890_-2.0854826_40.2532344_-2.0801677.xml": {
+    "url": "http://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx?service=wfs&version=2&request=getfeature&typenames=cp%3ACadastralParcel&srsname=EPSG%3A%3A4258&bbox=40.2495890%2C-2.0854826%2C40.2532344%2C-2.0801677",
+    "consultado_en": "2026-12-17T18:56:28+00:00",
+    "http": 200,
+    "bytes": 61202,
+    "sha256": "355aba89319b708748515afd4c59e658799bd6d8f6f48ab0443f103b32b9d7bf"
+  },
+  "refcat_27023A14100219.xml": {
+    "url": "http://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx?service=wfs&version=2&request=getfeature&STOREDQUERIE_ID=GetParcel&srsname=EPSG%3A%3A4258&refcat=27023A14100219",
+    "consultado_en": "2026-12-17T18:56:26+00:00",
+    "http": 200,
+    "bytes": 4246,
+    "sha256": "532b73dd9eadf1b821e7d0a40856dfd33352726ca9b91db1d8e02e7f8fbb2a93"
+  },
+  "refcat_38043A01700438.xml": {
+    "url": "http://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx?service=wfs&version=2&request=getfeature&STOREDQUERIE_ID=GetParcel&srsname=EPSG%3A%3A4258&refcat=38043A01700438",
+    "consultado_en": "2026-12-17T18:56:27+00:00",
+    "http": 200,
+    "bytes": 27652,
+    "sha256": "d29f5af067b591641659c083840f17033d1b74b99ab68322590802c3668b313d"
+  }
+}
