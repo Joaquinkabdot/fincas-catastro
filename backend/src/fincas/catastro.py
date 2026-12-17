@@ -18,9 +18,11 @@ vuelta para trabajar siempre con (x = longitud, y = latitud).
 
 from __future__ import annotations
 
+import dataclasses
 import math
-from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
+import re
+from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Literal
 from xml.etree.ElementTree import Element, ParseError
@@ -40,6 +42,13 @@ NS_GML = "http://www.opengis.net/gml/3.2"
 NS_CP = "http://inspire.ec.europa.eu/schemas/cp/4.0"
 TEXTO_SIN_PARCELAS = "no records founded"
 MOTIVO_SIN_PARCELAS = "El Catastro no tiene parcelas en esta zona."
+
+#: Mensajes del Catastro que no dicen nada a quien usa la aplicación (p. ej. «ORA-12541»).
+_RE_ERROR_TECNICO = re.compile(r"ORA-\d|exception|java\.|\bsql|traceback", re.IGNORECASE)
+
+#: Una tesela puede medir hasta un 1 % más que ``lado_m``: así una finca que mide justo un
+#: múltiplo del lado (1.500,01 m con teselas de 500 m) no se parte en una fila más.
+HOLGURA_TESELA = 0.01
 
 Estado = Literal["ok", "vacio", "fallida"]
 
@@ -87,8 +96,7 @@ def interpretar_respuesta(codigo_http: int, cuerpo: bytes) -> RespuestaCatastro:
             f"HTTP {codigo_http}: {_resumen(cuerpo)}",
         )
     try:
-        # bytes, no texto: el XML declara ISO-8859-1 aunque la cabecera HTTP diga UTF-8.
-        raiz = fromstring(cuerpo)
+        raiz = fromstring(_decodificar(cuerpo))
     except (ParseError, DefusedXmlException, ValueError) as error:
         return _fallida(
             "El Catastro ha devuelto una respuesta que no se puede leer (no es XML).",
@@ -104,10 +112,13 @@ def interpretar_respuesta(codigo_http: int, cuerpo: bytes) -> RespuestaCatastro:
         )
         if TEXTO_SIN_PARCELAS in texto.lower():
             return RespuestaCatastro("vacio", motivo=MOTIVO_SIN_PARCELAS, detalle=texto)
-        return _fallida(
-            f"El Catastro ha devuelto un error: «{texto[:200] or 'sin detalle'}».",
-            f"ExceptionReport: {texto or _resumen(cuerpo)}",
-        )
+        if not texto or _RE_ERROR_TECNICO.search(texto):
+            motivo = (
+                "El Catastro ha devuelto un error interno. Suele ser pasajero: vuelve a intentarlo."
+            )
+        else:
+            motivo = f"El Catastro ha devuelto un error: «{texto[:200]}»."
+        return _fallida(motivo, f"ExceptionReport: {texto or _resumen(cuerpo)}")
     if etiqueta != "FeatureCollection":
         return _fallida(
             "El Catastro ha devuelto una respuesta inesperada.",
@@ -133,7 +144,27 @@ def interpretar_respuesta(codigo_http: int, cuerpo: bytes) -> RespuestaCatastro:
         return RespuestaCatastro(
             "vacio", motivo=MOTIVO_SIN_PARCELAS, detalle="FeatureCollection vacía"
         )
-    return RespuestaCatastro("ok", tuple(parcelas))
+    return RespuestaCatastro("ok", unir_repetidas(parcelas))
+
+
+def unir_repetidas(parcelas: Iterable[ParcelaCatastro]) -> tuple[ParcelaCatastro, ...]:
+    """Una parcela por referencia catastral, para no contarla dos veces.
+
+    Una parcela grande sale entera en cada tesela que toca. Si llegase la misma referencia
+    con trozos distintos, se unen en vez de quedarse con uno y perder el otro.
+    """
+    unicas: dict[str, ParcelaCatastro] = {}
+    for parcela in parcelas:
+        anterior = unicas.get(parcela.refcat)
+        if anterior is None:
+            unicas[parcela.refcat] = parcela
+        elif not anterior.geometria.equals(parcela.geometria):
+            unicas[parcela.refcat] = dataclasses.replace(
+                anterior,
+                geometria=shapely.union_all([anterior.geometria, parcela.geometria]),
+                geometria_reparada=anterior.geometria_reparada or parcela.geometria_reparada,
+            )
+    return tuple(unicas.values())
 
 
 def _leer_parcela(nodo: Element) -> ParcelaCatastro:
@@ -198,7 +229,29 @@ def _anillo(contorno: Element, refcat: str) -> list[tuple[float, float]]:
     except ValueError as error:
         raise ValueError(f"{refcat}: coordenadas no numéricas") from error
     # EPSG:4258 en GML 3.2: primero latitud y después longitud. Se da la vuelta.
-    return list(zip(numeros[:, 1].tolist(), numeros[:, 0].tolist(), strict=True))
+    latitudes, longitudes = numeros[:, 0], numeros[:, 1]
+    if not (
+        np.isfinite(numeros).all()
+        and (np.abs(latitudes) <= 90).all()
+        and (np.abs(longitudes) <= 180).all()
+    ):
+        raise ValueError(f"{refcat}: coordenadas fuera de rango")
+    return list(zip(longitudes.tolist(), latitudes.tolist(), strict=True))
+
+
+def _decodificar(cuerpo: bytes) -> str | bytes:
+    """El texto del XML, leído con la codificación que de verdad trae.
+
+    El Catastro declara ``encoding="ISO-8859-1"`` en el XML, pero los bytes van en UTF-8 (lo
+    dice su cabecera HTTP y se ve en las tildes de sus comentarios: «precisión» llega como
+    ``c3 b3``). Si se dejase decidir a la declaración, un texto con tildes saldría como
+    «ParÃ¡metro». Si el cuerpo es UTF-8 válido se lee como UTF-8 (un texto en ISO-8859-1 con
+    tildes casi nunca lo es); si no, se devuelven los bytes y decide la declaración.
+    """
+    try:
+        return cuerpo.decode("utf-8-sig")  # al leer texto, expat ignora la declaración
+    except UnicodeDecodeError:
+        return cuerpo
 
 
 def _texto(nodo: Element, ruta: str) -> str | None:
@@ -239,27 +292,53 @@ def formatear_bbox(tesela: Tesela) -> str:
 
 
 def calcular_teselas(
-    geometria_etrs89: BaseGeometry, ancho_m: float, alto_m: float, lado_m: float
-) -> list[Tesela]:
-    """Divide la envolvente de la finca en teselas de ``lado_m`` como mucho.
+    geometria_etrs89: BaseGeometry,
+    ancho_m: float,
+    alto_m: float,
+    lado_m: float,
+    maximo: int | None = None,
+) -> list[Tesela] | None:
+    """Divide la envolvente de la finca en teselas de unos ``lado_m`` de lado.
 
     Solo se devuelven las teselas que comparten superficie con la finca: en una finca con
     forma de L no se pregunta por la esquina vacía, ni por las celdas que solo rozan su
     borde. Toda parcela que se solapa con la finca se solapa con alguna de esas teselas,
     así que no se pierde ninguna.
+
+    Las celdas se buscan partiendo la envolvente por la mitad una y otra vez y descartando
+    los bloques que no comparten superficie con la finca: el coste depende de las teselas
+    útiles, no del tamaño de la envolvente (dos parcelas en extremos opuestos de España son
+    un puñado de teselas, no millones de celdas). Con ``maximo``, devuelve ``None`` en cuanto
+    harían falta más.
     """
     oeste, sur, este, norte = geometria_etrs89.bounds
-    columnas = max(1, math.ceil(ancho_m / lado_m))
-    filas = max(1, math.ceil(alto_m / lado_m))
+    columnas, filas = _divisiones(ancho_m, lado_m), _divisiones(alto_m, lado_m)
     xs = np.linspace(oeste, este, columnas + 1)
     ys = np.linspace(sur, norte, filas + 1)
+    shapely.prepare(geometria_etrs89)  # acelera las comprobaciones; no cambia la geometría
     teselas: list[Tesela] = []
-    for i in range(columnas):
-        for j in range(filas):
-            celda = shapely.box(xs[i], ys[j], xs[i + 1], ys[j + 1])
-            if geometria_etrs89.intersects(celda) and not geometria_etrs89.touches(celda):
-                teselas.append((float(ys[j]), float(xs[i]), float(ys[j + 1]), float(xs[i + 1])))
-    return teselas
+    pendientes = [(0, columnas, 0, filas)]  # bloques de celdas: columnas [c0, c1), filas [f0, f1)
+    while pendientes:
+        c0, c1, f0, f1 = pendientes.pop()
+        bloque = shapely.box(xs[c0], ys[f0], xs[c1], ys[f1])
+        # Interesa si comparte superficie con la finca, no si solo roza su borde.
+        if not geometria_etrs89.intersects(bloque) or geometria_etrs89.touches(bloque):
+            continue
+        if c1 - c0 == 1 and f1 - f0 == 1:
+            teselas.append((float(ys[f0]), float(xs[c0]), float(ys[f1]), float(xs[c1])))
+            if maximo is not None and len(teselas) > maximo:
+                return None
+        elif c1 - c0 >= f1 - f0:
+            mitad = (c0 + c1) // 2
+            pendientes += [(c0, mitad, f0, f1), (mitad, c1, f0, f1)]
+        else:
+            mitad = (f0 + f1) // 2
+            pendientes += [(c0, c1, f0, mitad), (c0, c1, mitad, f1)]
+    return sorted(teselas, key=lambda t: (t[1], t[0]))  # por columnas, de oeste a este
+
+
+def _divisiones(longitud_m: float, lado_m: float) -> int:
+    return max(1, math.ceil(longitud_m / lado_m - HOLGURA_TESELA))
 
 
 def combinar(respuestas: Sequence[RespuestaCatastro]) -> RespuestaCatastro:
@@ -273,13 +352,10 @@ def combinar(respuestas: Sequence[RespuestaCatastro]) -> RespuestaCatastro:
         return RespuestaCatastro(
             "fallida", motivo=motivo, detalle=fallidas[0].detalle, peticiones=total
         )
-    unicas: dict[str, ParcelaCatastro] = {}
-    for respuesta in respuestas:
-        for parcela in respuesta.parcelas:
-            unicas.setdefault(parcela.refcat, parcela)  # una parcela grande sale en varias teselas
-    if not unicas:
+    parcelas = unir_repetidas(p for respuesta in respuestas for p in respuesta.parcelas)
+    if not parcelas:
         return RespuestaCatastro("vacio", motivo=MOTIVO_SIN_PARCELAS, peticiones=total)
-    return RespuestaCatastro("ok", tuple(unicas.values()), peticiones=total)
+    return RespuestaCatastro("ok", parcelas, peticiones=total)
 
 
 class ClienteCatastro:
@@ -358,20 +434,59 @@ class ClienteCatastro:
         self, geometria_etrs89: BaseGeometry, ancho_m: float, alto_m: float
     ) -> RespuestaCatastro:
         """Todas las parcelas que tocan la finca, por teselas si es grande."""
-        teselas = calcular_teselas(geometria_etrs89, ancho_m, alto_m, self.tesela_m)
-        if len(teselas) > self.max_teselas:
+        teselas = calcular_teselas(
+            geometria_etrs89, ancho_m, alto_m, self.tesela_m, maximo=self.max_teselas
+        )
+        if teselas is None:
             return _fallida(
-                "La finca es demasiado grande para consultarla al Catastro de una vez "
-                f"(harían falta {len(teselas)} consultas y el máximo es {self.max_teselas}).",
+                "La finca es demasiado grande para consultarla al Catastro: harían falta más de "
+                f"{self.max_teselas} consultas por zonas de {self.tesela_m:g} m de lado.",
                 "Ajustable con CATASTRO_MAX_TESELAS y CATASTRO_TESELA_M.",
             )
+        if not teselas:  # no pasa con un polígono válido con superficie; por si acaso
+            return RespuestaCatastro("vacio", motivo=MOTIVO_SIN_PARCELAS, peticiones=0)
         if len(teselas) == 1:
             return self.consultar_bbox(teselas[0])
-        with ThreadPoolExecutor(max_workers=min(self.concurrencia, len(teselas))) as hilos:
-            respuestas = list(hilos.map(self.consultar_bbox, teselas))
-        return combinar(respuestas)
+        return self._consultar_teselas(teselas)
+
+    def _consultar_teselas(self, teselas: list[Tesela]) -> RespuestaCatastro:
+        """Consulta las teselas en paralelo y no espera al resto en cuanto falla una.
+
+        Si una falla, la capa entera es «fallida» (el resultado estaría incompleto). Sin cortar
+        ahí, con el Catastro caído cada tanda de consultas agotaría su espera: 16 teselas de 4
+        en 4 eran 80 s en vez de 20 s.
+        """
+        respuestas: list[RespuestaCatastro] = [RespuestaCatastro("vacio")] * len(teselas)
+        hilos = ThreadPoolExecutor(max_workers=min(self.concurrencia, len(teselas)))
+        futuros = {hilos.submit(self.consultar_bbox, t): i for i, t in enumerate(teselas)}
+        fallo = None
+        try:
+            for futuro in as_completed(futuros):
+                respuesta = futuro.result()
+                if respuesta.estado == "fallida":
+                    fallo = respuesta
+                    break
+                respuestas[futuros[futuro]] = respuesta
+        finally:
+            # Las que siguen en marcha acaban solas, cada una con su límite de tiempo.
+            hilos.shutdown(wait=False, cancel_futures=True)
+        if fallo is None:
+            return combinar(respuestas)
+        lanzadas = sum(not futuro.cancelled() for futuro in futuros)
+        return RespuestaCatastro(
+            "fallida",
+            motivo=f"{fallo.motivo} Ha fallado una de las {len(teselas)} consultas por zonas.",
+            detalle=fallo.detalle,
+            peticiones=lanzadas,
+        )
 
     def _pedir(self, parametros: dict[str, str]) -> RespuestaCatastro:
+        """Una petición al WFS.
+
+        ``timeout_s`` es la espera máxima para conectar y para cada lectura (como en httpx),
+        no un plazo total: una respuesta grande que llega despacio pero sin pararse no se
+        corta, porque en una zona urbana densa eso es legítimo.
+        """
         try:
             respuesta = self._http.get(self.url, params=parametros)
         except httpx.ConnectTimeout as error:
@@ -389,6 +504,16 @@ class ClienteCatastro:
             return _fallida(
                 "La dirección configurada para el Catastro no es válida.",
                 f"CATASTRO_WFS_URL={self.url!r}: {error}",
+            )
+        except (httpx.RemoteProtocolError, httpx.ReadError) as error:
+            return _fallida(
+                "La conexión con el Catastro se cortó antes de recibir la respuesta completa.",
+                f"{type(error).__name__} en {self.url}: {error}",
+            )
+        except httpx.DecodingError as error:
+            return _fallida(
+                "El Catastro ha devuelto una respuesta que no se puede leer (datos dañados).",
+                f"{type(error).__name__} en {self.url}: {error}",
             )
         except httpx.HTTPError as error:
             return _fallida(

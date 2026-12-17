@@ -1,5 +1,6 @@
 import time
 
+import httpx
 import pytest
 import shapely
 
@@ -177,6 +178,71 @@ def test_acentos_en_iso_8859_1():
     assert "categoría rústica" in respuesta.motivo
 
 
+def test_acentos_en_utf8_aunque_el_xml_declare_iso_8859_1():
+    # Lo que hace el Catastro real: declara ISO-8859-1 y manda UTF-8 (sus propios comentarios
+    # traen «precisión» como c3 b3). Leído según la declaración saldría «categorÃ­a».
+    assert b"precisi\xc3\xb3n" in fixture("pinarejos_bbox.xml")
+    texto = "No se ha encontrado la parcela: categoría rústica".encode()
+    cuerpo = (
+        b'<?xml version=\'1.0\' encoding="ISO-8859-1"?><ExceptionReport xmlns="http://www.opengis.net/ows/1.1">'
+        b"<Exception><ExceptionText>" + texto + b"</ExceptionText></Exception></ExceptionReport>"
+    )
+    respuesta = interpretar_respuesta(200, cuerpo)
+    assert "categoría rústica" in respuesta.motivo
+
+
+@pytest.mark.parametrize(
+    "texto",
+    ["ORA-12541: TNS:no listener", "java.lang.NullPointerException", "Unhandled exception"],
+)
+def test_error_tecnico_del_catastro_no_se_muestra_tal_cual(texto):
+    cuerpo = (
+        b'<?xml version="1.0"?><ExceptionReport xmlns="http://www.opengis.net/ows/1.1">'
+        b"<Exception><ExceptionText>" + texto.encode() + b"</ExceptionText></Exception>"
+        b"</ExceptionReport>"
+    )
+    respuesta = interpretar_respuesta(200, cuerpo)
+    assert respuesta.estado == "fallida"
+    assert texto not in respuesta.motivo and "error interno" in respuesta.motivo
+    assert texto in respuesta.detalle  # para quien mantiene la aplicación
+
+
+@pytest.mark.parametrize(
+    "coordenadas",
+    [
+        "40 -2 40 -1.9 NaN -1.9 40 -2",
+        "40 -2 40 -1.9 40.1 inf 40 -2",
+        "40 -2 40 -1.9 1e300 -1.9 40 -2",
+        "40 -2 40 -1.9 95 -1.9 40 -2",  # latitud imposible
+    ],
+)
+def test_coordenadas_imposibles_del_catastro_son_fallida(coordenadas):
+    cuerpo = coleccion(parcela("16255A00100005", "1", anillo("exterior", coordenadas)))
+    respuesta = interpretar_respuesta(200, cuerpo)
+    assert respuesta.estado == "fallida"
+    assert "fuera de rango" in respuesta.detalle
+
+
+def test_parcela_repetida_en_la_misma_respuesta_cuenta_una_vez():
+    cuadrado = anillo("exterior", "40.0 -2.0 40.0 -1.99 40.01 -1.99 40.01 -2.0 40.0 -2.0")
+    al_lado = anillo("exterior", "40.0 -1.99 40.0 -1.98 40.01 -1.98 40.01 -1.99 40.0 -1.99")
+    igual = interpretar_respuesta(
+        200,
+        coleccion(
+            parcela("16255A00100006", "1", cuadrado), parcela("16255A00100006", "1", cuadrado)
+        ),
+    )
+    assert [p.refcat for p in igual.parcelas] == ["16255A00100006"]
+    # Si llegasen dos trozos distintos con la misma referencia, se suman, no se pierde uno.
+    (unida,) = interpretar_respuesta(
+        200,
+        coleccion(
+            parcela("16255A00100006", "1", cuadrado), parcela("16255A00100006", "1", al_lado)
+        ),
+    ).parcelas
+    assert unida.geometria.area == pytest.approx(2 * 0.01 * 0.01)
+
+
 # --- Peticiones ---------------------------------------------------------------------------
 
 
@@ -206,6 +272,31 @@ def test_teselas_en_l_se_salta_la_esquina_vacia():
     assert len(teselas) == 5
     cubiertas = shapely.union_all([shapely.box(t[1], t[0], t[3], t[2]) for t in teselas])
     assert cubiertas.contains(ele)
+    assert teselas == sorted(teselas, key=lambda t: (t[1], t[0]))  # de oeste a este
+
+
+def test_teselas_una_finca_que_mide_justo_un_multiplo_del_lado():
+    # 1.500,004 m con teselas de 500 m son 3 columnas, no 4 (pasaba al redondear las medidas).
+    assert len(calcular_teselas(shapely.box(0, 0, 3, 1), 1500.004, 500, 500)) == 3
+
+
+def test_teselas_una_finca_enorme_se_rechaza_al_momento():
+    peninsula = shapely.box(-9.3, 36.0, 3.3, 43.7)  # unos 1.100 x 850 km: millones de celdas
+    inicio = time.monotonic()
+    assert calcular_teselas(peninsula, 1_136_000, 855_000, 500, maximo=400) is None
+    assert time.monotonic() - inicio < 2
+
+
+def test_teselas_dos_trozos_muy_lejos_son_pocas_teselas():
+    # Una finca en dos trozos, uno en Galicia y otro en Cataluña: la envolvente es enorme,
+    # pero solo hace falta preguntar por las teselas de cada trozo.
+    trozos = shapely.MultiPolygon(
+        [shapely.box(-8.5, 42.0, -8.499, 42.001), shapely.box(2.0, 41.5, 2.001, 41.501)]
+    )
+    inicio = time.monotonic()
+    teselas = calcular_teselas(trozos, 870_000, 55_000, 500, maximo=400)
+    assert teselas is not None and 2 <= len(teselas) <= 8
+    assert time.monotonic() - inicio < 2
 
 
 def test_combinar_deduplica_y_una_fallida_manda():
@@ -272,3 +363,38 @@ def test_cliente_limite_de_teselas(catastro_falso):
     assert respuesta.estado == "fallida"
     assert "demasiado grande" in respuesta.motivo
     assert catastro_falso.peticiones == []
+
+
+def test_cliente_no_espera_al_resto_de_teselas_si_falla_una(catastro_falso):
+    # 16 teselas de 2 en 2 con el Catastro colgado: sin cortar al primer fallo serían 8 tandas
+    # de espera (unos 2,4 s); cortando, una sola.
+    catastro_falso.responder(fixture("pinarejos_bbox.xml"), retraso_s=3)
+    finca = shapely.box(-2.10, 40.24, -2.08, 40.26)
+    inicio = time.monotonic()
+    with ClienteCatastro(
+        catastro_falso.url, timeout_s=0.3, tesela_m=500, concurrencia=2
+    ) as cliente:
+        respuesta = cliente.parcelas_en(finca, 2000, 2000)
+    assert time.monotonic() - inicio < 1.5
+    assert respuesta.estado == "fallida"
+    assert "tardado demasiado" in respuesta.motivo
+    assert "una de las 16 consultas" in respuesta.motivo
+    assert respuesta.peticiones < 16
+
+
+@pytest.mark.parametrize(
+    ("error", "texto"),
+    [
+        (httpx.RemoteProtocolError("Server disconnected"), "se cortó"),
+        (httpx.ReadError("connection reset"), "se cortó"),
+        (httpx.DecodingError("bad gzip"), "no se puede leer"),
+    ],
+)
+def test_cliente_conexion_cortada_o_respuesta_danada(error, texto):
+    def cortar(_peticion):
+        raise error
+
+    with ClienteCatastro("http://catastro.test/wfs", transporte=httpx.MockTransport(cortar)) as c:
+        respuesta = c.consultar_bbox((40, -2, 40.1, -1.9))
+    assert respuesta.estado == "fallida"
+    assert texto in respuesta.motivo
