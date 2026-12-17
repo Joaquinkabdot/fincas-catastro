@@ -7,6 +7,10 @@ Decisiones clave (detalladas en el README):
   de interés, la primera candidata para ED50 → ETRS89 es la de Francia, no la de España.
 * La rejilla NTv2 del IGN (``datos_proj/es_ign_SPED2ETV2.tif``) viene con el paquete, así que
   para ED50 en la Península y Baleares se usa «ED50 to ETRS89 (12)», con 0,2 m de exactitud.
+* En Canarias el sistema oficial es REGCAN95: ETRS89 no está definido allí y PROJ no tiene
+  transformación entre ambos. Se transforma a REGCAN95 y se toma como ETRS89, igual que hace el
+  Catastro, que publica Canarias con el código de ETRS89 (EPSG:4258). Los dos usan el elipsoide
+  GRS80 y EPSG da ambos por iguales a WGS 84 con 1 m de exactitud.
 * La superficie se mide en la proyección ETRS89 / UTM del huso donde cae el terreno
   (EPSG:25828 a 25831) y se contrasta con la superficie geodésica sobre el elipsoide GRS80.
 """
@@ -34,16 +38,20 @@ from .errores import EntradaNoValida
 DIR_REJILLAS = Path(__file__).resolve().parent / "datos_proj"
 
 ETRS89 = CRS.from_epsg(4258)
+REGCAN95 = CRS.from_epsg(4081)
 GEOD_GRS80 = Geod(ellps="GRS80")
 
 #: Husos UTM de España: 28 (Canarias) a 31 (Cataluña y Baleares).
 HUSO_MIN, HUSO_MAX = 28, 31
 
 #: Envolventes de España en ETRS89 (lon_min, lat_min, lon_max, lat_max), con algo de margen.
-ENVOLVENTES_ESPANA = (
-    (-9.6, 35.0, 4.6, 44.0),  # Península, Baleares, Ceuta, Melilla y plazas de soberanía
-    (-18.5, 27.4, -13.2, 29.6),  # Canarias
-)
+ENVOLVENTE_PENINSULA = (-9.6, 35.0, 4.6, 44.0)  # con Baleares, Ceuta, Melilla y las plazas
+ENVOLVENTE_CANARIAS = (-18.5, 27.4, -13.2, 29.6)
+ENVOLVENTES_ESPANA = (ENVOLVENTE_PENINSULA, ENVOLVENTE_CANARIAS)
+
+#: Exactitud con la que se toman como iguales ETRS89 y REGCAN95 en Canarias: la que da EPSG
+#: a «ETRS89 to WGS 84 (1)» y a «REGCAN95 to WGS 84 (1)», que no mueven las coordenadas.
+PRECISION_ETRS89_IGUAL_REGCAN95_M = 1.0
 
 #: Al transformar, se añaden vértices a los lados más largos que esto (en metros) para que
 #: un lado recto en el sistema de origen siga su trazado real en el de destino.
@@ -133,25 +141,34 @@ def pasar_a_etrs89(
     Las coordenadas de entrada se leen siempre como (x, y): este y norte en un sistema
     proyectado, longitud y latitud en uno geográfico, como en WKT, GeoJSON o PostGIS.
     Con ``densificar_m=None`` no se añaden vértices (útil para comparar vértice a vértice).
+
+    En Canarias el resultado está en REGCAN95, que se trata como ETRS89 (ver arriba).
     """
     _comprobar_rango_si_grados(geometria, crs)
     oeste, sur, este, norte = _envolvente_aproximada(geometria, crs)
     _comprobar_en_espana((oeste, sur, este, norte), crs)
+    en_canarias = _dentro((oeste, sur, este, norte), ENVOLVENTE_CANARIAS)
+    densa = geometria if densificar_m is None else _densificar(geometria, crs, densificar_m)
+    if en_canarias and _mismo_datum(crs, ETRS89):
+        return _etrs89_en_canarias(densa, crs)
 
+    destino = REGCAN95 if en_canarias else ETRS89
     grupo = TransformerGroup(
         crs,
-        ETRS89,
+        destino,
         always_xy=True,
         area_of_interest=AreaOfInterest(oeste, sur, este, norte),
         allow_ballpark=False,
     )
     if not grupo.transformers:
+        zona = "Canarias" if en_canarias else "esta zona"
+        ejemplo = "EPSG:4083 o EPSG:25828" if en_canarias else "EPSG:25830"
         raise EntradaNoValida(
-            f"No conocemos una transformación fiable de {nombre_crs(crs)} a ETRS89 para esta "
-            "zona. Convierte la geometría a ETRS89 (por ejemplo EPSG:25830) y vuelve a darla de alta."
+            f"No conocemos una transformación fiable de {nombre_crs(crs)} a ETRS89 para {zona}. "
+            f"Convierte la geometría a ETRS89 (por ejemplo {ejemplo}) y vuelve a darla de alta."
         )
 
-    densa = geometria if densificar_m is None else _densificar(geometria, crs, densificar_m)
+    sin_cambio_de_datum = _mismo_datum(crs, destino)
     for posicion, candidato in enumerate(grupo.transformers):
         try:
             resultado = transformar(densa, candidato)
@@ -164,7 +181,8 @@ def pasar_a_etrs89(
             no_disponible = f"{operacion.name} (falta {rejillas or 'un recurso'})"
         transformacion = Transformacion(
             descripcion=candidato.description,
-            precision_m=_precision(candidato.accuracy),
+            # Sin cambio de datum (p. ej. desde EPSG:25830) solo se deshace la proyección: exacta.
+            precision_m=0.0 if sin_cambio_de_datum else _precision(candidato.accuracy),
             mejor_posible=grupo.best_available and posicion == 0,
             no_disponible=no_disponible,
         )
@@ -175,6 +193,41 @@ def pasar_a_etrs89(
         f"No se pudieron transformar las coordenadas desde {nombre_crs(crs)} a ETRS89. "
         "Revisa que el sistema de coordenadas sea el correcto."
     )
+
+
+def _etrs89_en_canarias(geometria: BaseGeometry, crs: CRS) -> tuple[BaseGeometry, Transformacion]:
+    """ETRS89 en Canarias: solo se deshace la proyección y se toma como REGCAN95."""
+    transformer = Transformer.from_crs(crs, ETRS89, always_xy=True)
+    try:
+        resultado = transformar(geometria, transformer)
+    except ProjError as error:
+        raise EntradaNoValida(
+            f"No se pudieron transformar las coordenadas desde {nombre_crs(crs)} a ETRS89. "
+            "Revisa que el sistema de coordenadas sea el correcto."
+        ) from error
+    _comprobar_en_espana(resultado.bounds, crs)
+    return resultado, Transformacion(
+        descripcion=(
+            f"{transformer.description}. En Canarias ETRS89 se toma como REGCAN95, el sistema "
+            "oficial allí, igual que hace el Catastro."
+        ),
+        precision_m=PRECISION_ETRS89_IGUAL_REGCAN95_M,
+        mejor_posible=True,
+    )
+
+
+def _mismo_datum(crs: CRS, geografico: CRS) -> bool:
+    """True si ``crs`` usa el mismo sistema geodésico que ``geografico`` (sin cambio de datum)."""
+    base = crs.geodetic_crs
+    if base is None or base.datum is None or geografico.datum is None:
+        return False
+    return base.datum == geografico.datum  # pyproj compara si son equivalentes
+
+
+def _dentro(envolvente: tuple[float, float, float, float], zona: tuple) -> bool:
+    oeste, sur, este, norte = envolvente
+    lon_min, lat_min, lon_max, lat_max = zona
+    return oeste >= lon_min and este <= lon_max and sur >= lat_min and norte <= lat_max
 
 
 def transformar(geometria: BaseGeometry, transformer: Transformer) -> BaseGeometry:
@@ -240,9 +293,8 @@ def _envolvente_aproximada(geometria: BaseGeometry, crs: CRS) -> tuple[float, fl
 
 def _comprobar_en_espana(envolvente: tuple[float, float, float, float], crs: CRS) -> None:
     oeste, sur, este, norte = envolvente
-    for lon_min, lat_min, lon_max, lat_max in ENVOLVENTES_ESPANA:
-        if oeste >= lon_min and este <= lon_max and sur >= lat_min and norte <= lat_max:
-            return
+    if any(_dentro(envolvente, zona) for zona in ENVOLVENTES_ESPANA):
+        return
     pista = (
         " Si son grados, el orden es longitud y después latitud."
         if crs.is_geographic

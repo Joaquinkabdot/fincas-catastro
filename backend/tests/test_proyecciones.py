@@ -2,6 +2,7 @@ import math
 
 import pytest
 import shapely
+from pyproj import Transformer
 from pyproj.transformer import TransformerGroup
 from shapely import wkt
 
@@ -13,9 +14,17 @@ from fincas.proyecciones import (
     leer_crs,
     pasar_a_etrs89,
     superficie_geodesica_m2,
+    transformar,
 )
 
 from .utiles import PINAREJOS_WKT
+
+#: Un cuadrado de 300 m en Tenerife, con coordenadas UTM del huso 28.
+CUADRADO_TENERIFE = shapely.box(363_000, 3_147_000, 363_300, 3_147_300)
+
+
+def _reproyectar(geometria, desde: str, hacia: str):
+    return transformar(geometria, Transformer.from_crs(desde, hacia, always_xy=True))
 
 
 @pytest.mark.parametrize("texto", [None, "", "   "])
@@ -93,7 +102,14 @@ def test_grados_en_orden_longitud_latitud():
     cuadrado = shapely.box(-2.085, 40.249, -2.0838, 40.2499)
     etrs89, transformacion = pasar_a_etrs89(cuadrado, leer_crs("EPSG:4258"))
     assert etrs89.equals_exact(cuadrado, 1e-9) or shapely.equals(etrs89, cuadrado)
-    assert transformacion.precision_m in (0.0, None)
+    assert transformacion.precision_m == 0.0
+
+
+def test_sin_cambio_de_datum_la_transformacion_es_exacta():
+    # ETRS89 / UTM 30N -> ETRS89: solo se deshace la proyección.
+    _geometria, transformacion = pasar_a_etrs89(wkt.loads(PINAREJOS_WKT), leer_crs("EPSG:25830"))
+    assert transformacion.precision_m == 0.0
+    assert transformacion.mejor_posible is True
 
 
 def test_latitud_y_longitud_al_reves_queda_fuera_de_espana():
@@ -113,19 +129,64 @@ def test_huso_equivocado_cae_fuera_de_espana():
         pasar_a_etrs89(wkt.loads(PINAREJOS_WKT), leer_crs("EPSG:25828"))
 
 
-def test_canarias_en_huso_28():
-    # Un cuadrado de 200 m en Tenerife, en ETRS89 / UTM 28 (EPSG:25828).
-    cuadrado = shapely.box(375_000, 3_146_000, 375_200, 3_146_200)
-    etrs89, _ = pasar_a_etrs89(cuadrado, leer_crs("EPSG:25828"))
+@pytest.mark.parametrize(
+    ("crs", "precision", "texto"),
+    [
+        ("EPSG:4083", 0.0, "UTM zone 28N"),  # REGCAN95 / UTM 28N, el sistema oficial en Canarias
+        ("EPSG:25828", 1.0, "se toma como REGCAN95"),  # ETRS89 / UTM 28N
+        ("EPSG:32628", 1.0, "REGCAN95 to WGS 84"),  # WGS 84 / UTM 28N
+    ],
+)
+def test_canarias_en_regcan95_etrs89_o_wgs84(crs, precision, texto):
+    referencia, _ = pasar_a_etrs89(CUADRADO_TENERIFE, leer_crs("EPSG:4083"))
+    etrs89, transformacion = pasar_a_etrs89(CUADRADO_TENERIFE, leer_crs(crs))
+    assert transformacion.precision_m == precision
+    assert texto in transformacion.descripcion
+    # Ninguno de los tres mueve la finca: son el mismo sistema a efectos cartográficos.
+    assert etrs89.equals_exact(referencia, 1e-9)
     assert huso_utm(etrs89.centroid.x) == 28
-    assert a_utm(etrs89, 28).area == pytest.approx(40_000, rel=1e-6)
+    assert a_utm(etrs89, 28).area == pytest.approx(90_000, abs=0.01)
 
 
-def test_wgs84_y_web_mercator_tambien_valen():
+@pytest.mark.parametrize("crs", ["EPSG:4081", "EPSG:4258", "EPSG:4326"])
+def test_canarias_en_grados(crs):
+    # Sin tratar Canarias aparte, EPSG:4258 se rechazaba y EPSG:4326 pasaba por la
+    # transformación de Estonia (EST92): ETRS89 no está definido en Canarias.
+    grados = _reproyectar(CUADRADO_TENERIFE, "EPSG:4083", "EPSG:4081")
+    etrs89, transformacion = pasar_a_etrs89(grados, leer_crs(crs))
+    assert "REGCAN95" in transformacion.descripcion
+    assert etrs89.equals_exact(shapely.segmentize(grados, 50 / 111_000), 1e-9)
+    assert a_utm(etrs89, 28).area == pytest.approx(90_000, abs=0.01)
+
+
+def test_ed50_no_existe_en_canarias():
+    with pytest.raises(EntradaNoValida, match="para Canarias"):
+        pasar_a_etrs89(CUADRADO_TENERIFE, leer_crs("EPSG:23028"))
+
+
+def test_regcan95_no_vale_en_la_peninsula():
+    grados = _reproyectar(wkt.loads(PINAREJOS_WKT), "EPSG:25830", "EPSG:4258")
+    with pytest.raises(EntradaNoValida, match="No conocemos una transformación fiable"):
+        pasar_a_etrs89(grados, leer_crs("EPSG:4081"))
+
+
+@pytest.mark.filterwarnings("ignore:Best transformation is not available")
+def test_en_cataluna_se_avisa_si_falta_la_rejilla_del_icgc():
+    # En Cataluña la mejor transformación es la rejilla del ICGC, que no se incluye.
+    cuadrado = shapely.box(485_000, 4_650_000, 485_300, 4_650_300)  # Girona, ED50 / UTM 31N
+    _geometria, transformacion = pasar_a_etrs89(cuadrado, leer_crs("EPSG:23031"))
+    assert transformacion.precision_m <= 0.2
+    if not transformacion.mejor_posible:
+        assert "es_cat_icgc" in transformacion.no_disponible
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:3857"])
+def test_wgs84_y_web_mercator_tambien_valen(crs):
     cuadrado = shapely.box(-2.085, 40.249, -2.0838, 40.2499)
-    etrs89, transformacion = pasar_a_etrs89(cuadrado, leer_crs("EPSG:4326"))
+    entrada = _reproyectar(cuadrado, "EPSG:4326", crs)
+    etrs89, transformacion = pasar_a_etrs89(entrada, leer_crs(crs))
     assert etrs89.distance(cuadrado) < 1e-5
-    assert transformacion.precision_m is not None
+    assert transformacion.precision_m == pytest.approx(1.0)
 
 
 def test_superficie_geodesica_resta_huecos_sea_cual_sea_el_sentido():
