@@ -60,6 +60,7 @@ class TransporteGrabador(httpx.BaseTransport):
         ruta.write_text(
             json.dumps(dict(sorted(self._manifiesto.items())), indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
+            newline="\n",
         )
 
     def close(self) -> None:

@@ -270,11 +270,11 @@ def main(argv: list[str] | None = None) -> int:
         transporte.guardar_manifiesto()
 
     args.salida.write_text(
-        json.dumps(resultados, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(resultados, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
     )
     ruta_detalle = args.datos / "parte_a_detalle.json"
     ruta_detalle.write_text(
-        json.dumps(detalle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(detalle, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
     )
     _imprimir_resumen(resultados, detalle)
     print(f"Guardado en {args.salida} y {ruta_detalle}")
