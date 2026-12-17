@@ -387,9 +387,10 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
 
 ## Tiempo y alcance
 
-Unas tres horas y media, el 17/12/2026 (de las 19:00 a las 22:30, según el historial de
-commits), trabajando con Claude Code: ver [`AI_LOG.md`](AI_LOG.md). Está hecho todo lo
-obligatorio y, de lo opcional, el análisis en segundo plano y la CI; falta Red Natura 2000.
+Unas tres horas, el 17/12/2026, trabajando con Claude Code (ver [`AI_LOG.md`](AI_LOG.md)).
+La sesión empezó a las 19:25 leyendo el enunciado y preparando el equipo; el primer commit es
+de las 19:48 y el historial muestra el resto. Está hecho todo lo obligatorio y, de lo
+opcional, el análisis en segundo plano y la CI; falta Red Natura 2000.
 
 ## Notas para Windows
 
