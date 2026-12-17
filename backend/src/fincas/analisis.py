@@ -25,9 +25,13 @@ from .proyecciones import (
     superficie_geodesica_m2,
 )
 
-#: Por debajo de esto (en m²) una intersección es ruido numérico de dos lindes que
-#: coinciden, no un trozo real de parcela.
-SUPERFICIE_MINIMA_M2 = 0.01
+#: Una parcela que comparte con la finca menos de 1 m² no se lista: o solo comparten un linde
+#: (ruido numérico) o es una astilla entre dos lindes digitalizados casi en el mismo sitio (la
+#: cartografía catastral rústica es precisa al metro, más o menos). Con 4 decimales saldría
+#: como «0,0000 ha». En fincas de menos de 100 m² el umbral baja al 1 % de la finca, para no
+#: dejar sin parcelas una finca diminuta.
+SUPERFICIE_MINIMA_M2 = 1.0
+FRACCION_MINIMA = 0.01
 
 
 @dataclass(frozen=True)
@@ -162,6 +166,7 @@ def recortar_parcelas(
     """
     finca_utm = finca.geometria_utm
     shapely.prepare(finca_utm)
+    umbral = min(SUPERFICIE_MINIMA_M2, FRACCION_MINIMA * finca.superficie_m2)
     resultado = []
     for parcela in parcelas:
         parcela_utm = a_utm(parcela.geometria, finca.huso)
@@ -169,8 +174,8 @@ def recortar_parcelas(
             continue
         dentro_utm = shapely.intersection(finca_utm, parcela_utm)
         superficie_dentro = float(dentro_utm.area)
-        if superficie_dentro < SUPERFICIE_MINIMA_M2:
-            continue  # solo comparten un linde
+        if superficie_dentro < umbral:
+            continue  # solo comparten un linde o una astilla
         superficie_parcela = float(parcela_utm.area)
         resultado.append(
             ParcelaEnFinca(

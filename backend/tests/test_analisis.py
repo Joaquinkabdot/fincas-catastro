@@ -4,6 +4,7 @@ import shapely
 from fincas.analisis import capa_desde_respuesta, preparar_finca, recortar_parcelas
 from fincas.catastro import ParcelaCatastro, RespuestaCatastro, interpretar_respuesta
 from fincas.errores import EntradaNoValida
+from fincas.proyecciones import desde_utm
 
 from .utiles import DUDOSA_WKT, PINAREJOS_WKT, REFCATS_PINAREJOS, fixture
 
@@ -51,6 +52,35 @@ def test_parcelas_que_solo_tocan_el_linde_no_cuentan(pinarejos):
     capa = capa_desde_respuesta(pinarejos, RespuestaCatastro("ok", (vecina,)))
     assert capa.estado == "vacio"
     assert "ninguna cae dentro" in capa.motivo
+
+
+def _parcela_utm(refcat: str, minx: float, miny: float, maxx: float, maxy: float):
+    """Parcela dibujada en ETRS89 / UTM 30N y pasada a grados, como la daría el Catastro."""
+    return ParcelaCatastro(refcat, None, desde_utm(shapely.box(minx, miny, maxx, maxy), 30))
+
+
+def test_astillas_de_menos_de_un_metro_cuadrado_no_cuentan():
+    # Finca de 100 x 100 m. Una vecina cuyo linde está digitalizado 5 mm dentro comparte
+    # 0,5 m² («0,0000 ha»): es una astilla, no un trozo de parcela. Con 2 cm ya son 2 m².
+    finca = preparar_finca(
+        "POLYGON ((500000 4450000, 500100 4450000, 500100 4450100, 500000 4450100, 500000 4450000))",
+        "EPSG:25830",
+    )
+    astilla = _parcela_utm("ASTILLA", 500099.995, 4450000, 500200, 4450100)
+    trozo = _parcela_utm("TROZO", 500099.98, 4450000, 500200, 4450100)
+    (dentro,) = recortar_parcelas(finca, [astilla, trozo])
+    assert dentro.refcat == "TROZO"
+    assert dentro.superficie_dentro_m2 == pytest.approx(2.0, abs=0.01)
+
+
+def test_en_una_finca_diminuta_el_umbral_baja():
+    # 10 x 5 m = 50 m²: el umbral es el 1 % (0,5 m²), así que 0,6 m² sí cuentan.
+    finca = preparar_finca(
+        "POLYGON ((500000 4450000, 500010 4450000, 500010 4450005, 500000 4450005, 500000 4450000))",
+        "EPSG:25830",
+    )
+    (dentro,) = recortar_parcelas(finca, [_parcela_utm("P", 500009.88, 4450000, 500020, 4450005)])
+    assert dentro.superficie_dentro_m2 == pytest.approx(0.6, abs=0.01)
 
 
 @pytest.mark.parametrize("estado", ["vacio", "fallida"])
