@@ -57,6 +57,19 @@ _TEXTOS_HTTP = {
     404: "No existe ese recurso.",
     405: "Método no permitido en esta dirección.",
 }
+#: Mensajes en inglés de FastAPI/Starlette que pueden llegar al usuario.
+_TRADUCCIONES = {
+    "Not Found": "No existe ese recurso.",
+    "Method Not Allowed": "Método no permitido en esta dirección.",
+    # JSON en una codificación que no es UTF-8, o anidado tan hondo que no se puede leer.
+    "There was an error parsing the body": (
+        "No se ha podido leer el cuerpo de la petición: tiene que ser JSON en UTF-8."
+    ),
+}
+MENSAJE_ERROR_INTERNO = (
+    "Ha ocurrido un error interno al procesar la petición. Si se repite, avisa a quien "
+    "mantiene la aplicación."
+)
 
 RESPUESTAS_ERROR = {422: {"model": Error, "description": "Entrada no válida"}}
 
@@ -105,8 +118,9 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
     # -- Errores: siempre {"detail": "mensaje en lenguaje llano"} ------------------------
 
     @app.exception_handler(RequestValidationError)
-    async def _validacion(_request: Request, error: RequestValidationError) -> JSONResponse:
-        return JSONResponse(status_code=422, content={"detail": mensaje_validacion(error.errors())})
+    async def _validacion(request: Request, error: RequestValidationError) -> JSONResponse:
+        detalle = mensaje_validacion(error.errors(), request.headers.get("content-type"))
+        return JSONResponse(status_code=422, content={"detail": detalle})
 
     @app.exception_handler(EntradaNoValida)
     async def _entrada(_request: Request, error: EntradaNoValida) -> JSONResponse:
@@ -115,11 +129,18 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
     @app.exception_handler(StarletteHTTPException)
     async def _http(_request: Request, error: StarletteHTTPException) -> JSONResponse:
         detalle = error.detail
-        if not isinstance(detalle, str) or detalle in ("Not Found", "Method Not Allowed"):
+        if not isinstance(detalle, str):
             detalle = _TEXTOS_HTTP.get(error.status_code, str(detalle))
+        detalle = _TRADUCCIONES.get(detalle, detalle)
         return JSONResponse(
             status_code=error.status_code, content={"detail": detalle}, headers=error.headers
         )
+
+    @app.exception_handler(Exception)
+    async def _inesperado(_request: Request, _error: Exception) -> JSONResponse:
+        # Sin esto, un fallo no previsto sale como texto plano «Internal Server Error», sin
+        # «detail». La traza la sigue registrando el servidor.
+        return JSONResponse(status_code=500, content={"detail": MENSAJE_ERROR_INTERNO})
 
     @app.exception_handler(OperationalError)
     async def _bd(_request: Request, error: OperationalError) -> JSONResponse:
@@ -151,6 +172,12 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
         sesion: Annotated[Session, Depends(sesion_bd)],
         asincrono: Annotated[bool, Query(description=DESCRIPCION_ASINCRONO)] = False,
     ) -> FincaSalida:
+        for campo in ("nombre", "geometria", "crs"):
+            valor = getattr(entrada, campo)
+            if isinstance(valor, str) and "\x00" in valor:
+                # PostgreSQL no guarda el carácter NUL en un texto, y GEOS y PROJ dejarían de
+                # leer ahí («EPSG:25830\0basura» pasaría por «EPSG:25830»).
+                raise EntradaNoValida(f"El campo «{campo}» tiene un carácter no válido (NUL).")
         nombre = entrada.nombre.strip()
         if not nombre:
             raise EntradaNoValida("Ponle un nombre a la finca.")
@@ -224,14 +251,27 @@ def _buscar(sesion: Session, finca_id: str) -> FincaBD:
     return registro
 
 
-def mensaje_validacion(errores: list[dict]) -> str:
+def mensaje_validacion(errores: list[dict], tipo_contenido: str | None = None) -> str:
     """Convierte los errores de validación de FastAPI en una frase entendible."""
+    # FastAPI solo lee el cuerpo como JSON si la cabecera lo dice (``curl -d`` manda
+    # «application/x-www-form-urlencoded»): entonces el problema es la cabecera, no el JSON.
+    cuerpo_sin_leer = any(
+        tuple(e.get("loc", ()))[:1] == ("body",) and e.get("type") != "missing" for e in errores
+    )
+    if tipo_contenido and "json" not in tipo_contenido.lower() and cuerpo_sin_leer:
+        tipo = tipo_contenido.split(";")[0].strip()
+        return (
+            "El cuerpo tiene que ir en JSON con la cabecera «Content-Type: application/json» "
+            f"(ha llegado como «{tipo}»)."
+        )
     mensajes: list[str] = []
     for error in errores:
         campos = [
             str(parte) for parte in error.get("loc", ()) if parte not in ("body", "query", "path")
         ]
-        campo = ".".join(campos)
+        # Los campos son planos: basta el primero. En un campo con varios tipos (``crs``: texto
+        # o número) pydantic añade detrás el tipo que ha probado («crs.str», «crs.int»).
+        campo = campos[0] if campos else ""
         tipo = error.get("type", "")
         if tipo == "json_invalid":
             mensajes.append("El cuerpo de la petición no es un JSON válido.")
@@ -244,6 +284,11 @@ def mensaje_validacion(errores: list[dict]) -> str:
         elif tipo in ("model_attributes_type", "dict_type", "model_type"):
             mensajes.append(
                 "El cuerpo tiene que ser un objeto JSON con «nombre», «geometria» y «crs»."
+            )
+        elif campo == "crs":
+            mensajes.append(
+                "El campo «crs» tiene que ser un texto como «EPSG:25830» o el número del código "
+                "EPSG."
             )
         elif tipo == "string_too_long":
             maximo = (error.get("ctx") or {}).get("max_length")

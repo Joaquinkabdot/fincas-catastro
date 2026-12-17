@@ -1,11 +1,14 @@
 """Contrato de la API y su reacción a los fallos del Catastro (con un Catastro falso)."""
 
+import importlib
+import json
 import time
 from datetime import datetime, timedelta
 
 import pytest
 import shapely.affinity
 import shapely.wkt
+from fastapi.testclient import TestClient
 from pyproj import CRS
 
 from .utiles import DUDOSA_WKT, PINAREJOS_WKT, REFCATS_PINAREJOS, fixture
@@ -148,10 +151,78 @@ def test_cuerpo_que_no_es_json(api):
     assert "JSON" in comprobar_error(respuesta)
 
 
+def test_cuerpo_json_sin_la_cabecera_de_json(api):
+    # Lo que manda «curl -d '{...}'» si no se le añade -H "Content-Type: application/json".
+    respuesta = api.post(
+        "/fincas",
+        content=json.dumps(PINAREJOS).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    detalle = comprobar_error(respuesta)
+    assert "Content-Type: application/json" in detalle
+    assert "application/x-www-form-urlencoded" in detalle
+
+
+def test_cuerpo_en_otra_codificacion_se_explica_en_castellano(api):
+    cuerpo = json.dumps({**PINAREJOS, "nombre": "Peñascal"}, ensure_ascii=False)
+    respuesta = api.post(
+        "/fincas", content=cuerpo.encode("latin-1"), headers={"Content-Type": "application/json"}
+    )
+    assert "UTF-8" in comprobar_error(respuesta, 400)
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        {"nombre": "Los\x00Pinarejos"},
+        {"geometria": PINAREJOS_WKT + "\x00"},
+        {"crs": "EPSG:23030\x00"},  # PROJ leería «EPSG:23030» y se aceptaría
+    ],
+)
+def test_caracter_nul_se_rechaza(api, cambio):
+    detalle = comprobar_error(api.post("/fincas", json={**PINAREJOS, **cambio}))
+    (campo,) = cambio
+    assert f"«{campo}»" in detalle and "NUL" in detalle
+    assert api.get("/fincas").json() == []
+
+
+def test_error_inesperado_responde_json_con_detail(api, monkeypatch):
+    def romper(_sesion):
+        raise RuntimeError("fallo simulado")
+
+    # Por módulo: «fincas.api.app» como texto sería la aplicación que exporta fincas.api.
+    monkeypatch.setattr(importlib.import_module("fincas.api.app"), "listar", romper)
+    sin_excepciones = TestClient(api.app, raise_server_exceptions=False)
+    assert "error interno" in comprobar_error(sin_excepciones.get("/fincas"), 500)
+
+
+def test_error_inesperado_con_el_catastro_guarda_la_finca(api, monkeypatch):
+    def romper(_finca, _cliente):
+        raise ValueError("respuesta imprevista")
+
+    monkeypatch.setattr("fincas.api.servicio.consultar_catastro", romper)
+    respuesta = api.post("/fincas", json=PINAREJOS)
+    assert respuesta.status_code == 201
+    capa = respuesta.json()["capas"][0]
+    assert capa["estado"] == "fallida"
+    assert "error interno" in capa["motivo"]
+    assert api.get(f"/fincas/{respuesta.json()['id']}").json()["superficie_ha"] == pytest.approx(
+        13.6001, abs=0.0001
+    )
+
+
 def test_crs_como_numero_tambien_vale(api):
     respuesta = api.post("/fincas", json={**PINAREJOS, "crs": 23030})
     assert respuesta.status_code == 201
     assert respuesta.json()["crs"] == "EPSG:23030"
+
+
+@pytest.mark.parametrize("crs", [{"type": "name"}, 1.5, ["EPSG:23030"]])
+def test_crs_de_otro_tipo_se_explica_sin_detalles_internos(api, crs):
+    detalle = comprobar_error(api.post("/fincas", json={**PINAREJOS, "crs": crs}))
+    assert detalle == (
+        "El campo «crs» tiene que ser un texto como «EPSG:25830» o el número del código EPSG."
+    )
 
 
 NOMBRE_CRS_SIN_CODIGO = "ED50 / UTM 30 con falso este de 400 km"

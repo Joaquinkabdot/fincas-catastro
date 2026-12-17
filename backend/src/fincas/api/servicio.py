@@ -23,6 +23,7 @@ MOTIVO_PENDIENTE = "Consultando el Catastro..."
 MOTIVO_INTERRUMPIDO = (
     "El análisis se interrumpió porque el servidor se reinició. Vuelve a lanzarlo."
 )
+MOTIVO_ERROR_INTERNO = "Ha fallado el análisis por un error interno."
 
 
 def registrar_finca(
@@ -47,7 +48,7 @@ def registrar_finca(
         capas=[_capa_pendiente()],
     )
     if consultar_ahora:
-        _aplicar_capa(registro, _consultar(finca))
+        _consultar_y_aplicar(registro, finca)
     sesion.add(registro)
     sesion.commit()
     return registro
@@ -56,7 +57,7 @@ def registrar_finca(
 def analizar(sesion: Session, registro: FincaBD) -> FincaBD:
     """(Re)consulta el Catastro para una finca ya guardada y guarda el resultado."""
     finca = preparar_finca(registro.geometria_wkt, registro.crs_entrada)
-    _aplicar_capa(registro, _consultar(finca))
+    _consultar_y_aplicar(registro, finca)
     sesion.commit()
     return registro
 
@@ -78,9 +79,7 @@ def analizar_en_segundo_plano(fabrica, finca_id: int) -> None:
             analizar(sesion, registro)
         except Exception:  # no puede quedarse «pendiente» para siempre
             log.exception("Fallo inesperado analizando la finca %s", finca_id)
-            registro.capas = [
-                _capa("fallida", "Ha fallado el análisis por un error interno.", None, 0)
-            ]
+            registro.capas = [_capa("fallida", MOTIVO_ERROR_INTERNO, None, 0)]
             sesion.commit()
 
 
@@ -96,12 +95,22 @@ def marcar_interrumpidas(fabrica) -> int:
         return marcadas
 
 
-def _consultar(finca: FincaPreparada) -> CapaCatastro:
-    with ClienteCatastro.desde_ajustes() as cliente:
-        capa = consultar_catastro(finca, cliente)
+def _consultar_y_aplicar(registro: FincaBD, finca: FincaPreparada) -> None:
+    """Consulta el Catastro y deja el resultado en el registro.
+
+    No lanza nunca: si algo falla por un error inesperado (p. ej. una respuesta del Catastro
+    que no se había previsto), la capa queda «fallida» y la finca se guarda igualmente.
+    """
+    try:
+        with ClienteCatastro.desde_ajustes() as cliente:
+            capa = consultar_catastro(finca, cliente)
+        _aplicar_capa(registro, capa)
+    except Exception as error:
+        log.exception("Fallo inesperado al cruzar la finca con el Catastro")
+        capa = CapaCatastro("fallida", MOTIVO_ERROR_INTERNO, f"{type(error).__name__}: {error}")
+        _aplicar_capa(registro, capa)
     if capa.estado == "fallida":
         log.warning("Catastro fallido: %s | %s", capa.motivo, capa.detalle)
-    return capa
 
 
 def _aplicar_capa(registro: FincaBD, capa: CapaCatastro) -> None:
