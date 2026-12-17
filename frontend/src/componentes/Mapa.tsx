@@ -145,15 +145,20 @@ export function Mapa({ finca, resaltada, onResaltar, enfoque }: Props) {
     m.touchZoomRotate.disableRotation();
     m.keyboard.disableRotation();
     m.addControl(new NavigationControl({ showCompass: false }), "top-right");
-    m.addControl(new ScaleControl({ unit: "metric" }), "bottom-right");
 
+    // En el móvil la leyenda va debajo del mapa: la escala pasa a la esquina inferior
+    // izquierda, que queda libre, y no tapa la finca junto a la atribución.
     const movil = window.matchMedia(CONSULTA_MOVIL);
-    const ajustarGestos = () => {
+    let escala: ScaleControl | null = null;
+    const ajustarAlTamano = () => {
       if (movil.matches) m.cooperativeGestures.enable();
       else m.cooperativeGestures.disable();
+      if (escala) m.removeControl(escala);
+      escala = new ScaleControl({ unit: "metric" });
+      m.addControl(escala, movil.matches ? "bottom-left" : "bottom-right");
     };
-    ajustarGestos();
-    movil.addEventListener("change", ajustarGestos);
+    ajustarAlTamano();
+    movil.addEventListener("change", ajustarAlTamano);
 
     const globo = new Popup({
       closeButton: false,
@@ -203,7 +208,7 @@ export function Mapa({ finca, resaltada, onResaltar, enfoque }: Props) {
 
     return () => {
       observador.disconnect();
-      movil.removeEventListener("change", ajustarGestos);
+      movil.removeEventListener("change", ajustarAlTamano);
       globo.remove();
       m.remove();
       mapa.current = null;
