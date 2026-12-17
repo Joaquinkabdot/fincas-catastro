@@ -1,0 +1,39 @@
+# Arranque completo: `docker compose up --build` y abrir http://localhost:8000
+#
+# La base de datos solo es accesible desde la red interna de Compose; su contraseña es de
+# demostración (se puede cambiar con la variable POSTGRES_PASSWORD).
+#
+# Para simular que el Catastro no responde:
+#   CATASTRO_WFS_URL=http://127.0.0.1:9/wfs docker compose up
+# (dentro del contenedor no escucha nadie en ese puerto: la finca se guarda y la capa
+# «catastro» queda como «fallida» con el motivo).
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: fincas
+      POSTGRES_USER: fincas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fincas}
+    volumes:
+      - datos-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fincas -d fincas"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://fincas:${POSTGRES_PASSWORD:-fincas}@db:5432/fincas
+      # Vacía = el WFS público del Catastro.
+      CATASTRO_WFS_URL: ${CATASTRO_WFS_URL:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  datos-postgres:
