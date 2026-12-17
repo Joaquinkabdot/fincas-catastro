@@ -36,6 +36,7 @@ def registrar_finca(
     registro = FincaBD(
         nombre=nombre,
         crs=finca.crs_nombre,
+        crs_entrada=(crs or "").strip(),
         geometria_wkt=wkt.strip(),
         geometria=a_geojson(finca.geometria_etrs89),
         superficie_ha=round(finca.superficie_ha, DECIMALES_HA),
@@ -54,7 +55,7 @@ def registrar_finca(
 
 def analizar(sesion: Session, registro: FincaBD) -> FincaBD:
     """(Re)consulta el Catastro para una finca ya guardada y guarda el resultado."""
-    finca = preparar_finca(registro.geometria_wkt, registro.crs)
+    finca = preparar_finca(registro.geometria_wkt, registro.crs_entrada)
     _aplicar_capa(registro, _consultar(finca))
     sesion.commit()
     return registro

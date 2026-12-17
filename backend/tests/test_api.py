@@ -4,6 +4,9 @@ import time
 from datetime import datetime, timedelta
 
 import pytest
+import shapely.affinity
+import shapely.wkt
+from pyproj import CRS
 
 from .utiles import DUDOSA_WKT, PINAREJOS_WKT, REFCATS_PINAREJOS, fixture
 
@@ -85,7 +88,12 @@ def test_las_fechas_llevan_zona_horaria(api):
     assert leida["creada_en"] == creada["creada_en"] == fila["creada_en"]
 
 
-@pytest.mark.parametrize("finca_id", ["999999", "0", "abc", "1.5", "-1", "99999999999999999999"])
+@pytest.mark.parametrize(
+    "finca_id",
+    # «²» cumple isdigit() pero int() no lo entiende; 2147483648 no cabe en un INTEGER de
+    # PostgreSQL (con SQLite no se nota: lo comprueba la CI contra PostgreSQL).
+    ["999999", "0", "abc", "1.5", "-1", "²", "2147483648", "99999999999999999999"],
+)
 def test_finca_que_no_existe_es_404(api, finca_id):
     comprobar_error(api.get(f"/fincas/{finca_id}"), 404)
 
@@ -146,6 +154,45 @@ def test_crs_como_numero_tambien_vale(api):
     assert respuesta.json()["crs"] == "EPSG:23030"
 
 
+NOMBRE_CRS_SIN_CODIGO = "ED50 / UTM 30 con falso este de 400 km"
+
+
+def _crs_sin_codigo_epsg() -> str:
+    """ED50 / UTM 30 con el falso este en 400 km: un CRS válido que no tiene código EPSG."""
+    datos = CRS("EPSG:23030").to_json_dict()
+    datos.pop("id")
+    datos["name"] = NOMBRE_CRS_SIN_CODIGO
+    datos["conversion"].pop("id", None)  # según la versión de PROJ, la conversión lo lleva
+    datos["conversion"]["name"] = "UTM 30 con falso este de 400 km"
+    for parametro in datos["conversion"]["parameters"]:
+        if parametro["name"] == "False easting":
+            parametro["value"] = 400_000
+    return CRS.from_json_dict(datos).to_wkt()
+
+
+@pytest.mark.parametrize("asincrono", ["false", "true"])
+def test_crs_sin_codigo_epsg_se_puede_volver_a_analizar(api, asincrono):
+    """Se guarda el CRS tal como llegó: con solo su nombre no se podría repetir el análisis
+    (y en el modo asíncrono, el que usa la web, ni siquiera el primero)."""
+    crs = _crs_sin_codigo_epsg()
+    assert CRS(crs).to_authority() is None
+    desplazada = shapely.affinity.translate(shapely.wkt.loads(PINAREJOS_WKT), xoff=-100_000)
+    cuerpo = {"nombre": "Sin código EPSG", "geometria": desplazada.wkt, "crs": crs}
+
+    respuesta = api.post(f"/fincas?asincrono={asincrono}", json=cuerpo)
+    assert respuesta.status_code == 201
+    finca = esperar_analisis(api, respuesta.json()["id"])
+    assert finca["crs"] == NOMBRE_CRS_SIN_CODIGO
+    assert finca["superficie_ha"] == pytest.approx(13.6001, abs=0.0001)
+    assert finca["capas"][0]["estado"] == "ok", finca["capas"][0]["motivo"]
+    assert {p["refcat"] for p in finca["parcelas"]} == REFCATS_PINAREJOS
+
+    repetido = api.post(f"/fincas/{finca['id']}/analisis")
+    assert repetido.status_code == 200
+    assert repetido.json()["capas"][0]["estado"] == "ok"
+    assert repetido.json()["parcelas"] == finca["parcelas"]
+
+
 # --- Fallos del Catastro: la finca se guarda con la capa «fallida» y el motivo ------------
 
 
@@ -194,17 +241,23 @@ def test_reintentar_el_analisis_cuando_el_catastro_vuelve(api):
     assert len(api.get(f"/fincas/{finca['id']}").json()["parcelas"]) == 14
 
 
+def esperar_analisis(api, finca_id: int) -> dict:
+    """La finca cuando el Catastro deja de estar «pendiente» (o tras 5 s)."""
+    for _ in range(50):
+        detalle = api.get(f"/fincas/{finca_id}").json()
+        if detalle["capas"][0]["estado"] != "pendiente":
+            break
+        time.sleep(0.1)
+    return detalle
+
+
 def test_modo_asincrono(api):
     api.catastro.responder(fixture("pinarejos_bbox.xml"), retraso_s=0.3)
     respuesta = api.post("/fincas?asincrono=true", json=PINAREJOS)
     assert respuesta.status_code == 201
     finca = respuesta.json()
     assert finca["capas"][0]["estado"] in ("pendiente", "ok")
-    for _ in range(50):
-        detalle = api.get(f"/fincas/{finca['id']}").json()
-        if detalle["capas"][0]["estado"] != "pendiente":
-            break
-        time.sleep(0.1)
+    detalle = esperar_analisis(api, finca["id"])
     assert detalle["capas"][0]["estado"] == "ok"
     assert len(detalle["parcelas"]) == 14
 

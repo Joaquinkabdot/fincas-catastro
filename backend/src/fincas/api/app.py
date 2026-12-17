@@ -60,6 +60,9 @@ _TEXTOS_HTTP = {
 
 RESPUESTAS_ERROR = {422: {"model": Error, "description": "Entrada no válida"}}
 
+#: El id es un INTEGER: PostgreSQL rechaza compararlo con un número mayor.
+ID_MAXIMO = 2**31 - 1
+
 DESCRIPCION_ASINCRONO = (
     "Si es true, responde enseguida con la capa catastro «pendiente» y consulta el Catastro "
     "en segundo plano; GET /fincas/{id} muestra el resultado cuando termina."
@@ -205,10 +208,17 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
 
 
 def _buscar(sesion: Session, finca_id: str) -> FincaBD:
-    """Busca por id; cualquier id que no exista (también «abc») es un 404, no un 422."""
-    registro = (
-        sesion.get(FincaBD, int(finca_id)) if finca_id.isdigit() and len(finca_id) < 12 else None
-    )
+    """Busca por id; cualquier id que no exista (también «abc», «²» o uno enorme) es un 404.
+
+    Solo se consulta la base de datos con cifras ASCII (``"²".isdigit()`` es cierto, pero
+    ``int("²")`` falla) y dentro del rango del INTEGER de PostgreSQL, que si no rechaza la
+    consulta.
+    """
+    registro = None
+    if finca_id.isascii() and finca_id.isdigit() and len(finca_id) <= 10:
+        numero = int(finca_id)
+        if numero <= ID_MAXIMO:
+            registro = sesion.get(FincaBD, numero)
     if registro is None:
         raise StarletteHTTPException(404, f"No existe ninguna finca con id «{finca_id}».")
     return registro

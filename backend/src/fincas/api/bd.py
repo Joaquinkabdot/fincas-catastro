@@ -53,8 +53,11 @@ class FincaBD(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     nombre: Mapped[str] = mapped_column(String(200))
-    #: CRS de entrada normalizado (p. ej. ``EPSG:23030``) y geometría tal como llegó.
-    crs: Mapped[str] = mapped_column(String(200))
+    #: CRS de entrada en corto, para mostrarlo (``EPSG:23030``, o su nombre si no tiene código).
+    crs: Mapped[str] = mapped_column(Text)
+    #: CRS y geometría tal como llegaron: es lo que se vuelve a leer al repetir el análisis
+    #: (un CRS sin código EPSG no se puede reconstruir a partir de su nombre).
+    crs_entrada: Mapped[str] = mapped_column(Text)
     geometria_wkt: Mapped[str] = mapped_column(Text)
     #: Geometría en ETRS89 (grados, x = longitud) como GeoJSON, para el mapa.
     geometria: Mapped[dict] = mapped_column(JSONVariante)
