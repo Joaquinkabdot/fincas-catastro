@@ -1,4 +1,5 @@
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import shapely
@@ -112,10 +113,25 @@ def test_sin_cambio_de_datum_la_transformacion_es_exacta():
     assert transformacion.mejor_posible is True
 
 
-def test_latitud_y_longitud_al_reves_queda_fuera_de_espana():
+def test_latitud_y_longitud_al_reves_se_explica():
     al_reves = shapely.box(40.249, -2.085, 40.2499, -2.0838)
-    with pytest.raises(EntradaNoValida, match=r"fuera de España.*longitud y después latitud"):
+    with pytest.raises(
+        EntradaNoValida, match=r"orden latitud, longitud: en WKT va primero la longitud"
+    ):
         pasar_a_etrs89(al_reves, leer_crs("EPSG:4258"))
+
+
+def test_norte_y_este_al_reves_se_explica():
+    original = wkt.loads(PINAREJOS_WKT)
+    al_reves = shapely.transform(original, lambda xy: xy[:, ::-1])
+    with pytest.raises(EntradaNoValida, match=r"orden norte, este: en WKT va primero el este"):
+        pasar_a_etrs89(al_reves, leer_crs("EPSG:23030"))
+
+
+def test_grados_fuera_de_espana_sin_ejes_al_reves():
+    paris = shapely.box(2.34, 48.85, 2.35, 48.86)
+    with pytest.raises(EntradaNoValida, match=r"fuera de España.*longitud y después latitud"):
+        pasar_a_etrs89(paris, leer_crs("EPSG:4326"))
 
 
 def test_metros_declarados_como_grados():
@@ -171,13 +187,31 @@ def test_regcan95_no_vale_en_la_peninsula():
 
 
 @pytest.mark.filterwarnings("ignore:Best transformation is not available")
-def test_en_cataluna_se_avisa_si_falta_la_rejilla_del_icgc():
-    # En Cataluña la mejor transformación es la rejilla del ICGC, que no se incluye.
+def test_en_cataluna_ed50_usa_la_transformacion_del_icgc():
+    # La del ICGC (EPSG:5166, 0,05 m) solo está definida de ED50 / UTM 31N a ETRS89 / UTM 31N:
+    # hacia ETRS89 en grados lo mejor disponible sería la rejilla del IGN (0,2 m).
     cuadrado = shapely.box(485_000, 4_650_000, 485_300, 4_650_300)  # Girona, ED50 / UTM 31N
-    _geometria, transformacion = pasar_a_etrs89(cuadrado, leer_crs("EPSG:23031"))
-    assert transformacion.precision_m <= 0.2
-    if not transformacion.mejor_posible:
-        assert "es_cat_icgc" in transformacion.no_disponible
+    etrs89, transformacion = pasar_a_etrs89(cuadrado, leer_crs("EPSG:23031"), densificar_m=None)
+    assert transformacion.descripcion.startswith("ED50 / UTM zone 31N to ETRS89 / UTM zone 31N (1)")
+    assert transformacion.precision_m == pytest.approx(0.05)
+    assert transformacion.mejor_posible is True
+    assert transformacion.no_disponible is None
+    icgc = Transformer.from_pipeline("urn:ogc:def:coordinateOperation:EPSG::5166")
+    assert a_utm(etrs89, 31).equals_exact(transformar(cuadrado, icgc), 0.001)
+
+
+def test_varios_hilos_a_la_vez_usan_siempre_la_rejilla():
+    """Sin el cerrojo, con 8 hilos PROJ fallaba 1 de cada 5 veces al leer la rejilla: unas
+    daba error y otras se pasaba sin avisar a una transformación de 1,5 m."""
+
+    def una(_):
+        geometria = wkt.loads(PINAREJOS_WKT)
+        return pasar_a_etrs89(geometria, leer_crs("EPSG:23030"))[1].descripcion
+
+    for _ in range(5):
+        with ThreadPoolExecutor(max_workers=8) as hilos:
+            descripciones = list(hilos.map(una, range(8)))
+        assert all("ED50 to ETRS89 (12)" in d for d in descripciones), descripciones
 
 
 @pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:3857"])
