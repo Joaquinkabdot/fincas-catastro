@@ -8,6 +8,7 @@ espacial (ver «Con más tiempo» en el README).
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
@@ -24,10 +25,11 @@ def _ahora() -> datetime:
 
 
 class FechaUTC(TypeDecorator[datetime]):
-    """Fecha con zona horaria, guardada siempre en UTC.
+    """Fecha con zona horaria, guardada y devuelta siempre en UTC.
 
-    PostgreSQL guarda la zona; SQLite no, y devuelve fechas «sin zona» que la API
-    serializaría sin ``Z`` y el navegador tomaría por hora local. Al leer se marcan como UTC.
+    SQLite no guarda la zona y devuelve fechas «sin zona», que la API serializaría sin ``Z``
+    y el navegador tomaría por hora local: al leerlas se marcan como UTC. PostgreSQL las
+    devuelve en la zona de la sesión: se pasan a UTC para que la API responda igual.
     """
 
     impl = DateTime(timezone=True)
@@ -37,7 +39,9 @@ class FechaUTC(TypeDecorator[datetime]):
         return valor.astimezone(UTC) if valor is not None and valor.tzinfo else valor
 
     def process_result_value(self, valor: datetime | None, dialect: Dialect) -> datetime | None:
-        return valor.replace(tzinfo=UTC) if valor is not None and valor.tzinfo is None else valor
+        if valor is None:
+            return None
+        return valor.replace(tzinfo=UTC) if valor.tzinfo is None else valor.astimezone(UTC)
 
 
 class Base(DeclarativeBase):
@@ -72,11 +76,22 @@ def normalizar_url(url: str) -> str:
     return url
 
 
+def _a_json(valor: object) -> str:
+    """JSON estricto: un NaN o un infinito es un error también en SQLite.
+
+    JSONB (PostgreSQL) los rechaza y SQLite los guardaría sin quejarse; así los tests, que
+    usan SQLite, fallan igual que fallaría la base de datos de producción.
+    """
+    return json.dumps(valor, allow_nan=False)
+
+
 def crear_motor(url: str) -> Engine:
     url = normalizar_url(url)
     if url.startswith("sqlite"):
-        return create_engine(url, connect_args={"check_same_thread": False})
-    return create_engine(url, pool_pre_ping=True)
+        return create_engine(
+            url, connect_args={"check_same_thread": False}, json_serializer=_a_json
+        )
+    return create_engine(url, pool_pre_ping=True, json_serializer=_a_json)
 
 
 def crear_tablas(motor: Engine) -> None:
