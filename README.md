@@ -385,6 +385,12 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
   mapa; y poder editarla y borrarla.
 - **Migraciones con Alembic** y métricas de latencia y fallos del Catastro.
 
+## Tiempo y alcance
+
+Unas tres horas y media, el 17/12/2026 (de las 19:00 a las 22:30, según el historial de
+commits), trabajando con Claude Code: ver [`AI_LOG.md`](AI_LOG.md). Está hecho todo lo
+obligatorio y, de lo opcional, el análisis en segundo plano y la CI; falta Red Natura 2000.
+
 ## Notas para Windows
 
 En el equipo de desarrollo, Smart App Control bloqueaba algunos binarios nativos sin firmar:
