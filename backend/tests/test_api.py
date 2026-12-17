@@ -1,0 +1,202 @@
+"""Contrato de la API y su reacción a los fallos del Catastro (con un Catastro falso)."""
+
+import time
+
+import pytest
+
+from .utiles import DUDOSA_WKT, PINAREJOS_WKT, REFCATS_PINAREJOS, fixture
+
+PINAREJOS = {"nombre": "Los Pinarejos", "geometria": PINAREJOS_WKT, "crs": "EPSG:23030"}
+
+
+def comprobar_finca(finca: dict) -> None:
+    """Campos que exige el contrato, con sus tipos."""
+    assert isinstance(finca["id"], int)
+    assert isinstance(finca["nombre"], str)
+    assert isinstance(finca["superficie_ha"], float)
+    for parcela in finca["parcelas"]:
+        assert {"refcat", "ha_dentro", "pct_finca", "pct_parcela"} <= parcela.keys()
+    (capa,) = finca["capas"]
+    assert capa["capa"] == "catastro"
+    assert capa["estado"] in ("ok", "vacio", "fallida")
+    assert "motivo" in capa
+
+
+def comprobar_error(respuesta, codigo: int = 422) -> str:
+    assert respuesta.status_code == codigo, respuesta.text
+    cuerpo = respuesta.json()
+    assert list(cuerpo) == ["detail"]
+    assert isinstance(cuerpo["detail"], str) and cuerpo["detail"]
+    return cuerpo["detail"]
+
+
+def test_alta_de_los_pinarejos(api):
+    respuesta = api.post("/fincas", json=PINAREJOS)
+    assert respuesta.status_code == 201
+    finca = respuesta.json()
+    comprobar_finca(finca)
+    assert respuesta.headers["Location"] == f"/fincas/{finca['id']}"
+    assert finca["superficie_ha"] == pytest.approx(13.6001, abs=0.0001)
+    assert finca["capas"][0]["estado"] == "ok"
+    assert finca["capas"][0]["motivo"] is None
+    assert {p["refcat"] for p in finca["parcelas"]} == REFCATS_PINAREJOS
+    assert sum(p["pct_finca"] for p in finca["parcelas"]) == pytest.approx(100, abs=0.001)
+    assert finca["suma_pct_finca"] == pytest.approx(100, abs=1e-4)
+    assert finca["crs"] == "EPSG:23030" and finca["crs_calculo"] == "EPSG:25830"
+    assert "ED50 to ETRS89 (12)" in finca["transformacion"]["descripcion"]
+    assert finca["geometria"]["type"] == "Polygon"
+    assert all(p["geometria"]["type"] in ("Polygon", "MultiPolygon") for p in finca["parcelas"])
+
+
+def test_listado_y_detalle(api):
+    creada = api.post("/fincas", json=PINAREJOS).json()
+    otra = api.post("/fincas", json={**PINAREJOS, "nombre": "Otra"}).json()
+
+    listado = api.get("/fincas")
+    assert listado.status_code == 200
+    filas = listado.json()
+    assert [f["id"] for f in filas] == [creada["id"], otra["id"]]
+    for fila in filas:
+        assert {"id", "nombre", "superficie_ha"} <= fila.keys()
+    assert (
+        filas[0]["nombre"] == "Los Pinarejos"
+        and filas[0]["superficie_ha"] == creada["superficie_ha"]
+    )
+
+    detalle = api.get(f"/fincas/{creada['id']}")
+    assert detalle.status_code == 200
+    comprobar_finca(detalle.json())
+    assert detalle.json()["parcelas"] == creada["parcelas"]
+
+
+def test_listado_vacio(api):
+    assert api.get("/fincas").json() == []
+
+
+@pytest.mark.parametrize("finca_id", ["999999", "0", "abc", "1.5", "-1", "99999999999999999999"])
+def test_finca_que_no_existe_es_404(api, finca_id):
+    comprobar_error(api.get(f"/fincas/{finca_id}"), 404)
+
+
+# --- Entradas no válidas: 4xx con {"detail": "mensaje"} -----------------------------------
+
+
+def test_sin_crs_se_rechaza(api):
+    detalle = comprobar_error(api.post("/fincas", json={**PINAREJOS, "crs": None}))
+    assert "sistema de coordenadas" in detalle
+
+
+def test_sin_campo_crs_se_rechaza(api):
+    detalle = comprobar_error(api.post("/fincas", json={"nombre": "X", "geometria": PINAREJOS_WKT}))
+    assert "sistema de coordenadas" in detalle
+
+
+def test_finca_dudosa_se_rechaza_con_los_dos_motivos(api):
+    detalle = comprobar_error(
+        api.post("/fincas", json={"nombre": "Dudosa", "geometria": DUDOSA_WKT, "crs": None})
+    )
+    assert "sistema de coordenadas" in detalle and "se cruza consigo mismo" in detalle
+    assert api.get("/fincas").json() == []  # no se guarda nada
+
+
+@pytest.mark.parametrize(
+    ("cuerpo", "texto"),
+    [
+        ({"nombre": "X", "crs": "EPSG:23030"}, "Falta el campo «geometria»"),
+        ({"geometria": PINAREJOS_WKT, "crs": "EPSG:23030"}, "Falta el campo «nombre»"),
+        ({"nombre": "   ", "geometria": PINAREJOS_WKT, "crs": "EPSG:23030"}, "nombre"),
+        ({"nombre": "X", "geometria": 42, "crs": "EPSG:23030"}, "tiene que ser texto"),
+        (
+            {"nombre": "X", "geometria": "no es WKT", "crs": "EPSG:23030"},
+            "No entendemos la geometría",
+        ),
+        ({"nombre": "X", "geometria": "POINT (1 2)", "crs": "EPSG:23030"}, "polígono"),
+        ({"nombre": "X", "geometria": PINAREJOS_WKT, "crs": "EPSG:12345678"}, "No reconocemos"),
+        ({"nombre": "X", "geometria": PINAREJOS_WKT, "crs": "EPSG:4258"}, "no parecen grados"),
+        ({"nombre": "X" * 201, "geometria": PINAREJOS_WKT, "crs": "EPSG:23030"}, "demasiado largo"),
+        ([1, 2, 3], "objeto JSON"),
+    ],
+)
+def test_entradas_no_validas(api, cuerpo, texto):
+    assert texto in comprobar_error(api.post("/fincas", json=cuerpo))
+
+
+def test_cuerpo_que_no_es_json(api):
+    respuesta = api.post(
+        "/fincas", content=b"{esto no es json", headers={"Content-Type": "application/json"}
+    )
+    assert "JSON" in comprobar_error(respuesta)
+
+
+def test_crs_como_numero_tambien_vale(api):
+    respuesta = api.post("/fincas", json={**PINAREJOS, "crs": 23030})
+    assert respuesta.status_code == 201
+    assert respuesta.json()["crs"] == "EPSG:23030"
+
+
+# --- Fallos del Catastro: la finca se guarda con la capa «fallida» y el motivo ------------
+
+
+@pytest.mark.parametrize(
+    ("cuerpo", "estado_http", "retraso_s", "estado", "texto"),
+    [
+        (fixture("excepcion_sin_parcelas.xml"), 200, 0, "vacio", "no tiene parcelas"),
+        (fixture("excepcion_refcat_inexistente.xml"), 200, 0, "fallida", "ha devuelto un error"),
+        (b"<html>Error</html", 200, 0, "fallida", "no se puede leer"),
+        (fixture("pinarejos_bbox.xml"), 500, 0, "fallida", "código 500"),
+        (fixture("pinarejos_bbox.xml"), 200, 2, "fallida", "tardado demasiado"),
+    ],
+)
+def test_fallos_del_catastro(api, cuerpo, estado_http, retraso_s, estado, texto):
+    api.catastro.responder(cuerpo, estado_http=estado_http, retraso_s=retraso_s)
+    respuesta = api.post("/fincas", json=PINAREJOS)
+    assert respuesta.status_code == 201
+    finca = respuesta.json()
+    comprobar_finca(finca)
+    capa = finca["capas"][0]
+    assert capa["estado"] == estado
+    assert texto in capa["motivo"]
+    assert finca["parcelas"] == []
+    assert finca["superficie_ha"] == pytest.approx(
+        13.6001, abs=0.0001
+    )  # la superficie no depende del Catastro
+    assert api.get(f"/fincas/{finca['id']}").json()["capas"][0]["estado"] == estado
+
+
+def test_catastro_inalcanzable(api, monkeypatch, puerto_cerrado):
+    monkeypatch.setenv("CATASTRO_WFS_URL", f"http://127.0.0.1:{puerto_cerrado}/wfs")
+    finca = api.post("/fincas", json=PINAREJOS).json()
+    assert finca["capas"][0]["estado"] == "fallida"
+    assert "No se ha podido conectar" in finca["capas"][0]["motivo"]
+
+
+def test_reintentar_el_analisis_cuando_el_catastro_vuelve(api):
+    api.catastro.responder(b"caido", estado_http=503)
+    finca = api.post("/fincas", json=PINAREJOS).json()
+    assert finca["capas"][0]["estado"] == "fallida"
+
+    api.catastro.responder(fixture("pinarejos_bbox.xml"))
+    respuesta = api.post(f"/fincas/{finca['id']}/analisis")
+    assert respuesta.status_code == 200
+    assert respuesta.json()["capas"][0]["estado"] == "ok"
+    assert len(api.get(f"/fincas/{finca['id']}").json()["parcelas"]) == 14
+
+
+def test_modo_asincrono(api):
+    api.catastro.responder(fixture("pinarejos_bbox.xml"), retraso_s=0.3)
+    respuesta = api.post("/fincas?asincrono=true", json=PINAREJOS)
+    assert respuesta.status_code == 201
+    finca = respuesta.json()
+    assert finca["capas"][0]["estado"] in ("pendiente", "ok")
+    for _ in range(50):
+        detalle = api.get(f"/fincas/{finca['id']}").json()
+        if detalle["capas"][0]["estado"] != "pendiente":
+            break
+        time.sleep(0.1)
+    assert detalle["capas"][0]["estado"] == "ok"
+    assert len(detalle["parcelas"]) == 14
+
+
+def test_documentacion_openapi(api):
+    esquema = api.get("/openapi.json").json()
+    assert {"/fincas", "/fincas/{finca_id}"} <= esquema["paths"].keys()
