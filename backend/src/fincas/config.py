@@ -7,6 +7,7 @@ la API; los tests la cambian con ``monkeypatch``.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 
@@ -50,6 +51,8 @@ def _numero(nombre: str, por_defecto: float, minimo: float) -> float:
     try:
         valor = float(texto)
     except ValueError:
-        log.warning("%s=%r no es un número; se usa %s", nombre, texto, por_defecto)
+        valor = math.nan
+    if not math.isfinite(valor):  # «abc», pero también «nan» o «inf», que float() acepta
+        log.warning("%s=%r no es un número válido; se usa %s", nombre, texto, por_defecto)
         return por_defecto
     return max(valor, minimo)
