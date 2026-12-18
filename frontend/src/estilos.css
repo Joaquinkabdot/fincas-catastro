@@ -598,10 +598,22 @@ h2 {
   font-weight: 650;
   line-height: 1.2;
   letter-spacing: -0.01em;
+  overflow-wrap: anywhere; /* último recurso: partir la cifra antes que salirse del recuadro */
+}
+
+.cifra dd.cifra-media {
+  font-size: 1.375rem;
+}
+
+.cifra dd.cifra-larga {
+  font-size: 1.125rem;
+}
+
+.cifra dd.cifra-enorme {
+  font-size: 1rem;
 }
 
 .cifra .unidad {
-  margin-left: 4px;
   color: var(--tinta-2);
   font-size: 1rem;
   font-weight: 500;

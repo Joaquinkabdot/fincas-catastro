@@ -20,6 +20,17 @@ export const formatoPct = (pct: number, decimales = 2) => `${numero(pct, decimal
 export const formatoM2 = (m2: number) => `${numero(m2, 0)} m²`;
 export const formatoNumero = numero;
 
+/** Clase de tamaño para una cifra destacada: en el móvil, «194,4105 ha» ya no cabe a tamaño
+ *  grande en su recuadro (136 px). Si aun así no cabe la unidad, baja ella a la línea siguiente,
+ *  nunca un trozo de la cifra. */
+export function tamanoCifra(
+  texto: string,
+): "cifra-media" | "cifra-larga" | "cifra-enorme" | undefined {
+  if (texto.length <= 7) return undefined; // hasta 99,9999 ha
+  if (texto.length <= 9) return "cifra-media"; // hasta 9999,9999 ha
+  return texto.length <= 12 ? "cifra-larga" : "cifra-enorme"; // hasta 999.999,9999 ha; más
+}
+
 export function formatoFecha(iso: string | null): string {
   if (!iso) return "—";
   const fecha = new Date(iso);

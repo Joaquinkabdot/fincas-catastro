@@ -10,6 +10,7 @@ import {
   formatoPct,
   mensajeCatastro,
   nombreSistema,
+  tamanoCifra,
 } from "../textos";
 import type { Finca } from "../tipos";
 import { Aviso } from "./Aviso";
@@ -89,6 +90,7 @@ function Ficha({
     ((finca.superficie_geodesica_ha - finca.superficie_ha) / finca.superficie_ha) * 100;
   const numParcelas =
     capa?.estado === "ok" ? String(capa.num_parcelas) : capa?.estado === "vacio" ? "0" : "—";
+  const superficie = formatoNumero(finca.superficie_ha, 4);
 
   return (
     <article className="seccion detalle" aria-labelledby="titulo-panel">
@@ -103,9 +105,8 @@ function Ficha({
       <dl className="cifras">
         <div className="cifra">
           <dt>Superficie</dt>
-          <dd>
-            {formatoNumero(finca.superficie_ha, 4)}
-            <span className="unidad">ha</span>
+          <dd className={tamanoCifra(superficie)}>
+            {superficie} <span className="unidad">ha</span>
           </dd>
         </div>
         <div className="cifra">

@@ -6,10 +6,12 @@ import {
   describirTransformacion,
   enlaceSedeCatastro,
   formatoHa,
+  formatoNumero,
   formatoPct,
   mensajeCatastro,
   nombreSistema,
   partirMotivos,
+  tamanoCifra,
 } from "./textos";
 import type { Capa, Finca } from "./tipos";
 
@@ -30,6 +32,14 @@ function finca(c: Capa, suma: number | null = null): Pick<Finca, "capas" | "suma
 }
 
 describe("formato", () => {
+  it("reduce las cifras largas para que quepan en su recuadro", () => {
+    expect(tamanoCifra(formatoNumero(13.6001, 4))).toBeUndefined();
+    expect(tamanoCifra(formatoNumero(194.4105, 4))).toBe("cifra-media");
+    expect(tamanoCifra(formatoNumero(9999.9999, 4))).toBe("cifra-media");
+    expect(tamanoCifra(formatoNumero(12345.6789, 4))).toBe("cifra-larga");
+    expect(tamanoCifra(formatoNumero(18952208.6353, 4))).toBe("cifra-enorme");
+  });
+
   it("usa coma decimal y punto de miles", () => {
     expect(formatoHa(13.6001)).toBe("13,6001 ha");
     expect(formatoHa(194.41053, 2)).toBe("194,41 ha");
