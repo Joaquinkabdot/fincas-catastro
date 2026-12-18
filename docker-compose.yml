@@ -7,6 +7,10 @@
 #   CATASTRO_WFS_URL=http://127.0.0.1:9/wfs docker compose up
 # (dentro del contenedor no escucha nadie en ese puerto: la finca se guarda y la capa
 # «catastro» queda como «fallida» con el motivo).
+#
+# Dentro del contenedor, 127.0.0.1 es el propio contenedor. Para usar un Catastro simulado
+# que corre en el equipo, por ejemplo en el puerto 8031:
+#   CATASTRO_WFS_URL=http://host.docker.internal:8031/wfs docker compose up
 
 services:
   db:
@@ -27,8 +31,15 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql://fincas:${POSTGRES_PASSWORD:-fincas}@db:5432/fincas
-      # Vacía = el WFS público del Catastro.
+      # Vacías = los valores por defecto (el WFS público del Catastro; ver el README).
       CATASTRO_WFS_URL: ${CATASTRO_WFS_URL:-}
+      CATASTRO_TIMEOUT_S: ${CATASTRO_TIMEOUT_S:-}
+      CATASTRO_TESELA_M: ${CATASTRO_TESELA_M:-}
+      CATASTRO_MAX_TESELAS: ${CATASTRO_MAX_TESELAS:-}
+      CATASTRO_CONCURRENCIA: ${CATASTRO_CONCURRENCIA:-}
+    extra_hosts:
+      # En Linux, host.docker.internal no existe si no se declara (Docker Desktop ya lo trae).
+      - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
     depends_on:
