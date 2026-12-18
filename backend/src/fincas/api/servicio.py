@@ -70,7 +70,7 @@ def marcar_pendiente(sesion: Session, registro: FincaBD) -> None:
 
 
 def analizar_en_segundo_plano(fabrica, finca_id: int) -> None:
-    """Para ``BackgroundTasks``: abre su propia sesión, porque la de la petición ya se cerró."""
+    """En los hilos de análisis de la API: abre su propia sesión (la de la petición se cierra)."""
     with fabrica() as sesion:
         registro = sesion.get(FincaBD, finca_id)
         if registro is None:

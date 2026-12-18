@@ -13,13 +13,15 @@ Sin ``from __future__ import annotations`` a propósito: FastAPI lee las anotaci
 endpoints, y ``Depends(sesion_bd)`` apunta a una función local de ``crear_app``.
 """
 
+import asyncio
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Query, Request, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -76,6 +78,11 @@ RESPUESTAS_ERROR = {422: {"model": Error, "description": "Entrada no válida"}}
 #: El id es un INTEGER: PostgreSQL rechaza compararlo con un número mayor.
 ID_MAXIMO = 2**31 - 1
 
+#: Análisis en segundo plano que se hacen a la vez; el resto espera su turno. Van en sus propios
+#: hilos: como tareas de FastAPI compartían los 40 hilos de las peticiones y, con el Catastro
+#: colgado, 45 altas asíncronas a la vez los ocupaban todos (alguna alta tardaba 26 s).
+ANALISIS_SIMULTANEOS = 4
+
 DESCRIPCION_ASINCRONO = (
     "Si es true, responde enseguida con la capa catastro «pendiente» y consulta el Catastro "
     "en segundo plano; GET /fincas/{id} muestra el resultado cuando termina."
@@ -87,6 +94,7 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
     motor = crear_motor(database_url or ajustes.database_url)
     fabrica = fabrica_sesiones(motor)
     dir_web = dir_web or os.environ.get("FINCAS_WEB_DIR") or None
+    analisis = ThreadPoolExecutor(ANALISIS_SIMULTANEOS, thread_name_prefix="analisis")
 
     @asynccontextmanager
     async def ciclo_de_vida(_app: FastAPI):
@@ -95,6 +103,9 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
         if interrumpidas:
             log.warning("%s fincas se quedaron con el análisis a medias", interrumpidas)
         yield
+        # Los análisis que esperan turno se cancelan (al arrancar de nuevo quedan como
+        # interrumpidos); los que están en marcha acaban, cada consulta con su límite de tiempo.
+        await asyncio.to_thread(analisis.shutdown, wait=True, cancel_futures=True)
         motor.dispose()
 
     app = FastAPI(
@@ -168,7 +179,6 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
     def crear_finca(
         entrada: FincaEntrada,
         response: Response,
-        tareas: BackgroundTasks,
         sesion: Annotated[Session, Depends(sesion_bd)],
         asincrono: Annotated[bool, Query(description=DESCRIPCION_ASINCRONO)] = False,
     ) -> FincaSalida:
@@ -186,7 +196,7 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
             sesion, nombre, entrada.geometria, crs, consultar_ahora=not asincrono
         )
         if asincrono:
-            tareas.add_task(analizar_en_segundo_plano, fabrica, registro.id)
+            analisis.submit(analizar_en_segundo_plano, fabrica, registro.id)
         response.headers["Location"] = f"/fincas/{registro.id}"
         return a_salida(registro)
 
@@ -211,14 +221,13 @@ def crear_app(database_url: str | None = None, dir_web: str | Path | None = None
     )
     def reanalizar(
         finca_id: str,
-        tareas: BackgroundTasks,
         sesion: Annotated[Session, Depends(sesion_bd)],
         asincrono: Annotated[bool, Query(description=DESCRIPCION_ASINCRONO)] = False,
     ) -> FincaSalida:
         registro = _buscar(sesion, finca_id)
         if asincrono:
             marcar_pendiente(sesion, registro)
-            tareas.add_task(analizar_en_segundo_plano, fabrica, registro.id)
+            analisis.submit(analizar_en_segundo_plano, fabrica, registro.id)
             return a_salida(registro)
         return a_salida(analizar(sesion, registro))
 

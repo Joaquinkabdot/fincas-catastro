@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -10,6 +11,8 @@ import shapely.affinity
 import shapely.wkt
 from fastapi.testclient import TestClient
 from pyproj import CRS
+
+from fincas.api import servicio
 
 from .utiles import DUDOSA_WKT, PINAREJOS_WKT, REFCATS_PINAREJOS, fixture
 
@@ -331,6 +334,26 @@ def test_modo_asincrono(api):
     detalle = esperar_analisis(api, finca["id"])
     assert detalle["capas"][0]["estado"] == "ok"
     assert len(detalle["parcelas"]) == 14
+
+
+def test_modo_asincrono_no_espera_al_catastro_ni_ocupa_los_hilos_de_las_peticiones(
+    api, monkeypatch
+):
+    hilos = []
+    original = servicio.analizar
+
+    def analizar_anotando(sesion, registro):
+        hilos.append(threading.current_thread().name)
+        return original(sesion, registro)
+
+    monkeypatch.setattr(servicio, "analizar", analizar_anotando)
+    api.catastro.responder(fixture("pinarejos_bbox.xml"), retraso_s=0.8)
+    inicio = time.monotonic()
+    respuesta = api.post("/fincas?asincrono=true", json=PINAREJOS)
+    assert time.monotonic() - inicio < 0.6  # no espera a los 0,8 s del Catastro
+    assert respuesta.json()["capas"][0]["estado"] == "pendiente"
+    assert esperar_analisis(api, respuesta.json()["id"])["capas"][0]["estado"] == "ok"
+    assert hilos and all(nombre.startswith("analisis") for nombre in hilos)
 
 
 def test_documentacion_openapi(api):
