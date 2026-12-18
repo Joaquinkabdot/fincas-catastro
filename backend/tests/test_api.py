@@ -347,10 +347,11 @@ def test_modo_asincrono_no_espera_al_catastro_ni_ocupa_los_hilos_de_las_peticion
         return original(sesion, registro)
 
     monkeypatch.setattr(servicio, "analizar", analizar_anotando)
-    api.catastro.responder(fixture("pinarejos_bbox.xml"), retraso_s=0.8)
+    monkeypatch.setenv("CATASTRO_TIMEOUT_S", "5")  # margen para una CI lenta
+    api.catastro.responder(fixture("pinarejos_bbox.xml"), retraso_s=2)
     inicio = time.monotonic()
     respuesta = api.post("/fincas?asincrono=true", json=PINAREJOS)
-    assert time.monotonic() - inicio < 0.6  # no espera a los 0,8 s del Catastro
+    assert time.monotonic() - inicio < 1.5  # no espera a los 2 s del Catastro
     assert respuesta.json()["capas"][0]["estado"] == "pendiente"
     assert esperar_analisis(api, respuesta.json()["id"])["capas"][0]["estado"] == "ok"
     assert hilos and all(nombre.startswith("analisis") for nombre in hilos)
