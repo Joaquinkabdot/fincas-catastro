@@ -395,7 +395,9 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
 ## Limitaciones conocidas
 
 - **No probado en local: Docker, PostgreSQL y Python 3.11.** En el equipo de desarrollo no había
-  Docker ni PostgreSQL. Esa parte la comprueba la CI de GitHub Actions.
+  Docker, PostgreSQL ni Python 3.11. Esa parte la comprueba la CI de GitHub Actions, que en su
+  primera ejecución encontró que pyproj 3.8 no se instala con Python 3.11; con esa versión de
+  Python se instala la 3.7.2 (caso 10 de [`AI_LOG.md`](AI_LOG.md)).
 - **Fincas muy grandes.** Por encima de 400 teselas (unos 100 km²) la capa queda
   `fallida` con la explicación; el límite se puede subir con `CATASTRO_MAX_TESELAS`. En zonas
   urbanas el Catastro es lento (unos 38 s por km²).
@@ -450,8 +452,10 @@ El trabajo principal llevó unas tres horas, el 17/12/2026, con Claude Code (ver
 [`AI_LOG.md`](AI_LOG.md)). La sesión empezó a las 19:25 leyendo el enunciado y preparando el
 equipo; el primer commit es de las 19:48 y el historial muestra el resto. Después, de las 23:50
 del 17/12 a la 1:45 del 18/12, se probó la aplicación desde fuera, como lo haría un evaluador, y
-se corrigió lo que salió (caso 9 de `AI_LOG.md`; son los commits del 18/12). Está hecho todo lo
-obligatorio y, de lo opcional, el análisis en segundo plano y la CI; falta Red Natura 2000.
+se corrigió lo que salió (caso 9 de `AI_LOG.md`; son los commits de la madrugada del 18/12). La
+noche del 18/12, al subir el repositorio a GitHub, la CI encontró dos fallos con Python 3.11, que
+se corrigieron (caso 10). Está hecho todo lo obligatorio y, de lo opcional, el análisis en
+segundo plano y la CI; falta Red Natura 2000.
 
 ## Notas para Windows
 

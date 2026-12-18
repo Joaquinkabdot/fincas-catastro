@@ -29,6 +29,10 @@ elegí:
 - Con todo terminado, probar la aplicación desde fuera, como lo harían los evaluadores, en vez de
   darla por buena con sus propios tests (ver el caso 9).
 
+Antes de entregar probé yo mismo la web: di de alta Los Pinarejos como si sus coordenadas
+estuvieran en ETRS89 (EPSG:25830) y no en ED50, y vi en el mapa la finca desplazada unos 235 m y
+cruzada con 16 parcelas en vez de 14.
+
 ## Cómo se ha comprobado lo que hace la IA
 
 No basta con que el código parezca correcto ni con que el agente diga que funciona. Para dar algo
@@ -48,11 +52,13 @@ por bueno:
 - **Pruebas de caja negra contra la API en marcha**, con fincas reales por toda España contrastadas
   con un cálculo propio, y una **revisión independiente** hecha por otro agente que no veía las
   conclusiones del primero (caso 9).
+- **La CI en GitHub**, que prueba lo que no había en el equipo de desarrollo: Python 3.11,
+  PostgreSQL y Docker (caso 10).
 
 ## Casos en los que la IA se equivocó o se quedó corta
 
-Todos salieron de esas comprobaciones: tests, cuentas independientes, pruebas en el navegador o
-releer el código con calma. Ninguno se habría visto sin comprobarlo.
+Todos salieron de esas comprobaciones: tests, cuentas independientes, pruebas en el navegador, la
+CI o releer el código con calma. Ninguno se habría visto sin comprobarlo.
 
 ### 1. Las fincas de Canarias se rechazaban o se transformaban mal
 
@@ -211,6 +217,24 @@ Lo que no se ha cambiado, y por qué, está en «Limitaciones conocidas» del RE
 «en España» es aproximada, la espera al Catastro no es un plazo total y, con el Catastro colgado,
 muchas altas síncronas a la vez ocupan todos los hilos de la API.
 
+### 10. Con Python 3.11, el mínimo del enunciado, no funcionaba
+
+- **Qué pasó.** Las dependencias fijaban `pyproj==3.8.0`, la versión del equipo de desarrollo, que
+  tiene Python 3.12. Pero pyproj 3.8 ya exige Python 3.12, y el enunciado pide Python 3.11 o
+  superior: con 3.11, la instalación fallaba antes de empezar. Al fijar la 3.7.2 para Python 3.11
+  salió un segundo detalle: según la versión, PROJ nombra de forma distinta el paso que ordena los
+  ejes («+ axis order change (2D)» o «(with axis order normalized for visualization)»), y
+  `parte_a_detalle.json` no se reproducía letra por letra, aunque las cifras y `resultados.json`
+  eran idénticos.
+- **Cómo se detectó.** Por la CI, al subir el repositorio a GitHub. En el equipo no había Python
+  3.11, como avisaba el README, y la CI prueba con 3.11 y con 3.12. La primera ejecución falló al
+  instalar con 3.11 (todo lo demás pasó) y la segunda, en 1 de los 199 tests.
+- **Qué se cambió.** Con Python 3.11 se instala pyproj 3.7.2, la última versión que lo admite, y
+  con 3.12 o posterior, la 3.8.0. Antes de subirlo se comprobó con pip que todas las dependencias
+  fijadas se resuelven para Python 3.11. Y el nombre de la transformación se da sin lo que añade
+  PROJ por el orden de los ejes, igual con cualquier versión (commits `60e9b91` y `32873c7`). Con
+  los dos cambios, la CI pasa entera con Python 3.11 y 3.12.
+
 ## Conclusiones
 
 - **Los fallos más peligrosos fueron los silenciosos.** Canarias y el bbox con coma no daban
@@ -222,3 +246,5 @@ muchas altas síncronas a la vez ocupan todos los hilos de la API.
 - **Las cifras se contrastan con cuentas independientes**, no con el propio código que las
   calcula.
 - **La web hay que verla.** Siete de sus fallos no los habría detectado ningún test unitario.
+- **Lo que no se puede probar en el equipo, lo prueba la CI.** Sin Python 3.11 en local, fue la
+  CI la que vio que la versión mínima del enunciado no funcionaba.
