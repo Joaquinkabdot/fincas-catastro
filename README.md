@@ -183,7 +183,7 @@ Respuesta, recortada: una sola de las 14 parcelas, y las geometrías GeoJSON sus
   "huso_utm": 30,
   "crs_calculo": "EPSG:25830",
   "transformacion": {
-    "descripcion": "Inverse of UTM zone 30N + ED50 to ETRS89 (12) (with axis order normalized for visualization)",
+    "descripcion": "Inverse of UTM zone 30N + ED50 to ETRS89 (12)",
     "precision_m": 0.2,
     "mejor_posible": true,
     "no_disponible": null

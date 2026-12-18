@@ -1,5 +1,6 @@
 import math
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 import shapely
@@ -13,6 +14,7 @@ from fincas.proyecciones import (
     a_utm,
     huso_utm,
     leer_crs,
+    nombre_transformacion,
     pasar_a_etrs89,
     superficie_geodesica_m2,
     transformar,
@@ -50,9 +52,31 @@ def test_crs_desconocido_o_que_no_sirve(texto):
 
 def test_ed50_a_etrs89_usa_la_rejilla_del_ign():
     _geometria, transformacion = pasar_a_etrs89(wkt.loads(PINAREJOS_WKT), leer_crs("EPSG:23030"))
-    assert "ED50 to ETRS89 (12)" in transformacion.descripcion
+    # El mismo nombre con cualquier versión de PROJ: sin lo que añade por el orden de los ejes.
+    assert transformacion.descripcion == "Inverse of UTM zone 30N + ED50 to ETRS89 (12)"
     assert transformacion.precision_m == pytest.approx(0.2)
     assert transformacion.mejor_posible is True
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        # pyproj 3.8 (Python 3.12 o posterior)
+        "Inverse of UTM zone 30N + ED50 to ETRS89 (12) (with axis order normalized for visualization)",
+        # pyproj 3.7 (Python 3.11)
+        "Inverse of UTM zone 30N + ED50 to ETRS89 (12) + axis order change (2D)",
+        "axis order change (2D) + Inverse of UTM zone 30N + ED50 to ETRS89 (12)",
+        "Inverse of UTM zone 30N + ED50 to ETRS89 (12)",
+    ],
+)
+def test_el_nombre_de_la_transformacion_no_depende_de_la_version_de_proj(texto):
+    transformer = SimpleNamespace(description=texto)
+    assert nombre_transformacion(transformer) == "Inverse of UTM zone 30N + ED50 to ETRS89 (12)"
+
+
+def test_si_solo_se_cambia_el_orden_de_los_ejes_el_nombre_se_queda():
+    transformer = SimpleNamespace(description="axis order change (2D)")
+    assert nombre_transformacion(transformer) == "axis order change (2D)"
 
 
 def test_sin_area_de_interes_la_primera_candidata_no_es_la_de_espana():

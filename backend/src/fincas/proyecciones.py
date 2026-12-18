@@ -72,6 +72,16 @@ MENSAJE_SIN_CRS = (
 
 _RE_SOLO_CODIGO = re.compile(r"^\d{4,6}$")
 
+#: Lo que PROJ añade al nombre de una transformación porque los ejes van en orden x, y
+#: (``always_xy``). No cambia la transformación, y cada versión de PROJ lo escribe distinto:
+#: «+ axis order change (2D)» con pyproj 3.7 (Python 3.11) y «(with axis order normalized for
+#: visualization)» con pyproj 3.8.
+_RE_ORDEN_DE_EJES = re.compile(
+    r"\s*\(with axis order normalized for visualization\)"
+    r"|\s*\+\s*axis order change \([^)]*\)"
+    r"|^axis order change \([^)]*\)\s*\+\s*"
+)
+
 #: PROJ no aguanta varios hilos a la vez aunque pyproj dé a cada hilo su propio contexto:
 #: mientras un hilo crea transformaciones, otro que lee la rejilla NTv2 falla a veces con
 #: «hgridshift: could not find required grid(s)». En una prueba con 8 hilos falló 1 de cada
@@ -132,6 +142,15 @@ def nombre_crs(crs: CRS) -> str:
     """Código corto (``EPSG:23030``) si lo tiene; si no, el nombre del CRS."""
     autoridad = crs.to_authority()
     return f"{autoridad[0]}:{autoridad[1]}" if autoridad else crs.name
+
+
+def nombre_transformacion(transformer: Transformer) -> str:
+    """El nombre que da PROJ a la transformación, sin lo que añade por el orden de los ejes.
+
+    Así el nombre es el mismo con cualquier versión de PROJ.
+    """
+    nombre = _RE_ORDEN_DE_EJES.sub("", transformer.description).strip()
+    return nombre or transformer.description
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +231,7 @@ def pasar_a_etrs89(
                 resultado = desde_utm(resultado, huso_intermedio)  # exacta: solo deshace UTM
         except ProjError:
             continue  # p. ej. un vértice queda fuera de la rejilla: se prueba la siguiente
-        descripcion = candidata.description
+        descripcion = nombre_transformacion(candidata)
         if huso_intermedio is not None:
             descripcion += f" + Inverse of UTM zone {huso_intermedio}N"
         transformacion = Transformacion(
@@ -284,8 +303,8 @@ def _etrs89_en_canarias(geometria: BaseGeometry, crs: CRS) -> tuple[BaseGeometry
         ) from error
     return resultado, Transformacion(
         descripcion=(
-            f"{transformer.description}. En Canarias ETRS89 se toma como REGCAN95, el sistema "
-            "oficial allí, igual que hace el Catastro."
+            f"{nombre_transformacion(transformer)}. En Canarias ETRS89 se toma como REGCAN95, "
+            "el sistema oficial allí, igual que hace el Catastro."
         ),
         precision_m=PRECISION_ETRS89_IGUAL_REGCAN95_M,
         mejor_posible=True,

@@ -41,6 +41,7 @@ from .proyecciones import (
     a_utm,
     epsg_utm,
     leer_crs,
+    nombre_transformacion,
     pasar_a_etrs89,
     superficie_geodesica_m2,
     transformar,
@@ -194,7 +195,7 @@ def _comparar_con_helmert(original: BaseGeometry, finca: FincaPreparada) -> dict
         for a, b in zip(con_rejilla, shapely.get_coordinates(con_helmert), strict=True)
     ]
     return {
-        "helmert": helmert.description,
+        "helmert": nombre_transformacion(helmert),
         "precision_helmert_m": helmert.accuracy,
         "max_diferencia_m": round(max(diferencias), 3),
         "superficie_con_helmert_m2": round(con_helmert.area, 2),
