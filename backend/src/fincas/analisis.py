@@ -28,9 +28,12 @@ from .proyecciones import (
 #: Una parcela que comparte con la finca menos de 1 m² no se lista: o solo comparten un linde
 #: (ruido numérico) o es una astilla entre dos lindes digitalizados casi en el mismo sitio (la
 #: cartografía catastral rústica es precisa al metro, más o menos). Con 4 decimales saldría
-#: como «0,0000 ha». En fincas de menos de 100 m² el umbral baja al 1 % de la finca, para no
-#: dejar sin parcelas una finca diminuta.
+#: como «0,0000 ha». Tampoco si la parte común tiene menos de 10 cm de anchura media: a lo
+#: largo de un linde largo, una astilla de 2 cm pasa de 1 m² (en Tenerife, 1,12 m²). En fincas
+#: diminutas los dos umbrales bajan al 1 % de la finca (de su superficie y de su anchura
+#: media), para no dejarlas sin parcelas.
 SUPERFICIE_MINIMA_M2 = 1.0
+ANCHURA_MINIMA_M = 0.1
 FRACCION_MINIMA = 0.01
 
 
@@ -167,14 +170,15 @@ def recortar_parcelas(
     finca_utm = finca.geometria_utm
     shapely.prepare(finca_utm)
     umbral = min(SUPERFICIE_MINIMA_M2, FRACCION_MINIMA * finca.superficie_m2)
+    umbral_anchura = min(ANCHURA_MINIMA_M, FRACCION_MINIMA * _anchura_media_m(finca_utm))
     resultado = []
     for parcela in parcelas:
         parcela_utm = a_utm(parcela.geometria, finca.huso)
         if not finca_utm.intersects(parcela_utm):
             continue
-        dentro_utm = shapely.intersection(finca_utm, parcela_utm)
+        dentro_utm = _solo_poligonos(shapely.intersection(finca_utm, parcela_utm))
         superficie_dentro = float(dentro_utm.area)
-        if superficie_dentro < umbral:
+        if superficie_dentro < umbral or _anchura_media_m(dentro_utm) < umbral_anchura:
             continue  # solo comparten un linde o una astilla
         superficie_parcela = float(parcela_utm.area)
         resultado.append(
@@ -206,6 +210,12 @@ def a_geojson(geometria: BaseGeometry, decimales: int = 7) -> dict:
     """GeoJSON en grados (x = longitud), redondeado a ~1 cm solo para la salida."""
     redondeada = shapely.transform(geometria, lambda c: np.round(c, decimales))
     return json.loads(shapely.to_geojson(redondeada))
+
+
+def _anchura_media_m(geometria: BaseGeometry) -> float:
+    """2 · superficie / perímetro: en una tira larga, su ancho; en un cuadrado, medio lado."""
+    perimetro = geometria.length
+    return 2 * geometria.area / perimetro if perimetro else 0.0
 
 
 def _solo_poligonos(geometria: BaseGeometry) -> BaseGeometry:

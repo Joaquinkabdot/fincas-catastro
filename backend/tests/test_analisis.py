@@ -59,28 +59,41 @@ def _parcela_utm(refcat: str, minx: float, miny: float, maxx: float, maxy: float
     return ParcelaCatastro(refcat, None, desde_utm(shapely.box(minx, miny, maxx, maxy), 30))
 
 
-def test_astillas_de_menos_de_un_metro_cuadrado_no_cuentan():
-    # Finca de 100 x 100 m. Una vecina cuyo linde está digitalizado 5 mm dentro comparte
-    # 0,5 m² («0,0000 ha»): es una astilla, no un trozo de parcela. Con 2 cm ya son 2 m².
+def test_astillas_no_cuentan():
+    # Finca de 100 x 100 m. Vecinas con el linde digitalizado casi en el mismo sitio: 5 mm
+    # dentro son 0,5 m² («0,0000 ha»); 2 cm a lo largo de los 100 m ya son 2 m², pero siguen
+    # siendo una astilla de 2 cm de ancho (como la de 1,12 m² que salía en Tenerife).
     finca = preparar_finca(
         "POLYGON ((500000 4450000, 500100 4450000, 500100 4450100, 500000 4450100, 500000 4450000))",
         "EPSG:25830",
     )
-    astilla = _parcela_utm("ASTILLA", 500099.995, 4450000, 500200, 4450100)
-    trozo = _parcela_utm("TROZO", 500099.98, 4450000, 500200, 4450100)
-    (dentro,) = recortar_parcelas(finca, [astilla, trozo])
-    assert dentro.refcat == "TROZO"
-    assert dentro.superficie_dentro_m2 == pytest.approx(2.0, abs=0.01)
+    parcelas = [
+        _parcela_utm("ASTILLA", 500099.995, 4450000, 500200, 4450100),
+        _parcela_utm("ASTILLA_LARGA", 500099.98, 4450000, 500200, 4450100),
+        _parcela_utm("ESQUINA", 500098.5, 4450098.5, 500200, 4450200),  # 1,5 x 1,5 m
+        _parcela_utm("TIRA", 500000, 4449000, 500100, 4450000.3),  # 30 cm: más de 10 cm
+    ]
+    dentro = {p.refcat: p.superficie_dentro_m2 for p in recortar_parcelas(finca, parcelas)}
+    assert dentro.keys() == {"ESQUINA", "TIRA"}
+    assert dentro["ESQUINA"] == pytest.approx(2.25, abs=0.01)
+    assert dentro["TIRA"] == pytest.approx(30.0, abs=0.01)
 
 
-def test_en_una_finca_diminuta_el_umbral_baja():
-    # 10 x 5 m = 50 m²: el umbral es el 1 % (0,5 m²), así que 0,6 m² sí cuentan.
+def test_en_una_finca_diminuta_los_umbrales_bajan():
+    # 10 x 5 m = 50 m²: los umbrales son el 1 % de la finca (0,5 m² y 3,3 cm de anchura media),
+    # así que cuentan una tira de 12 cm por el lado de 5 m (0,6 m²) y otra de 8 cm por el de
+    # 10 m (0,79 m²).
     finca = preparar_finca(
         "POLYGON ((500000 4450000, 500010 4450000, 500010 4450005, 500000 4450005, 500000 4450000))",
         "EPSG:25830",
     )
-    (dentro,) = recortar_parcelas(finca, [_parcela_utm("P", 500009.88, 4450000, 500020, 4450005)])
-    assert dentro.superficie_dentro_m2 == pytest.approx(0.6, abs=0.01)
+    parcelas = [
+        _parcela_utm("LADO_CORTO", 500009.88, 4450000, 500020, 4450005),
+        _parcela_utm("LADO_LARGO", 500000, 4450004.92, 500009.88, 4450010),
+    ]
+    dentro = {p.refcat: p.superficie_dentro_m2 for p in recortar_parcelas(finca, parcelas)}
+    assert dentro["LADO_CORTO"] == pytest.approx(0.6, abs=0.01)
+    assert dentro["LADO_LARGO"] == pytest.approx(0.79, abs=0.01)
 
 
 @pytest.mark.parametrize("estado", ["vacio", "fallida"])
