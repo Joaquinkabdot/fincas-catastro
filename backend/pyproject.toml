@@ -13,7 +13,9 @@ dependencies = [
   "httpx==0.29.0",
   "psycopg[binary]==3.3.10",
   "pydantic==2.14.4",
-  "pyproj==3.8.0",
+  # pyproj 3.8 ya exige Python 3.12; con Python 3.11, el mínimo del enunciado, va la 3.7.2.
+  "pyproj==3.8.0; python_version >= '3.12'",
+  "pyproj==3.7.2; python_version < '3.12'",
   "shapely==2.2.0",
   "sqlalchemy==2.1.10",
   "uvicorn==0.58.0",
