@@ -26,6 +26,8 @@ elegí:
   resaltarlas al pasar por encima o al elegirlas en la tabla.
 - El listón de calidad: que todo quedara impecable, también la web en el móvil (375 × 812) y en el
   escritorio (1214 × 720 y más).
+- Con todo terminado, probar la aplicación desde fuera, como lo harían los evaluadores, en vez de
+  darla por buena con sus propios tests (ver el caso 9).
 
 ## Cómo se ha comprobado lo que hace la IA
 
@@ -43,6 +45,9 @@ por bueno:
 - **La web, probada en un navegador** a varios tamaños, con el Catastro funcionando y caído.
 - **La documentación, releída contra el código**: lo que dice el README tiene que ser lo que hace
   el programa.
+- **Pruebas de caja negra contra la API en marcha**, con fincas reales por toda España contrastadas
+  con un cálculo propio, y una **revisión independiente** hecha por otro agente que no veía las
+  conclusiones del primero (caso 9).
 
 ## Casos en los que la IA se equivocó o se quedó corta
 
@@ -131,11 +136,89 @@ releer el código con calma. Ninguno se habría visto sin comprobarlo.
   aparece en el otro motivo de rechazo, y usaba `curl | grep -q`, que con `pipefail` puede fallar
   sin motivo real.
 
+### 9. Lo que encontraron las pruebas desde fuera
+
+Con la entrega ya terminada y los tests en verde, pedí probar la aplicación como lo haría alguien
+que no conoce el código. Se hicieron dos cosas en paralelo, contra la API en marcha:
+
+- una batería de comprobaciones automáticas: el contrato, geometrías y sistemas de coordenadas
+  raros, fincas reales por toda España (Canarias, Ceuta, Melilla, límites entre husos) comparadas
+  con un cálculo propio hecho con PROJ y Shapely por separado, y fallos del Catastro simulados con
+  un servidor falso (tiempos agotados, conexiones cortadas, respuestas a medias…);
+- una revisión independiente: otro agente de Claude Code, con el enunciado, el README y la
+  dirección de la API, sin las conclusiones del primero y con la instrucción de no leer el código
+  para diseñar sus pruebas (solo para diagnosticar un fallo ya encontrado).
+
+Después, con las correcciones hechas, se repitió la batería entera y se volvió a probar la web en
+el navegador, en el móvil y en el escritorio, con los casos nuevos.
+
+Encontraron fallos que ningún test cubría. Cada uno se comprobó antes de corregirlo (las cifras son
+las medidas en esas pruebas) y tiene ahora su test:
+
+- **Una geometría podía tumbar el servidor.** `MULTIPOLYGON (EMPTY, ((…)))` y `POLYGON ((…), EMPTY)`
+  pasan por válidas en GEOS, y al densificarlas el proceso moría (violación de acceso): la API
+  dejaba de responder. Lo encontró la revisión independiente. Ahora se rechazan antes de tocarlas
+  (commit `db9add4`).
+- **Altas simultáneas con ED50 daban resultados distintos.** PROJ no es seguro si un hilo crea una
+  transformación mientras otro transforma con la rejilla: con varias altas a la vez, alguna no
+  encontraba la rejilla y la finca se rechazaba o salía con otra transformación. Lo encontró la
+  revisión (12 altas a la vez); con un script, 8 hilos fallaban 1 de cada 5 veces. Se corrigió con
+  un cerrojo y un test que falla sin él (commit `b4a2010`).
+- **Las fincas enormes ocupaban la API durante minutos.** Para dividir una finca en teselas se
+  recorría cada celda de su rectángulo antes de ver que superaba el máximo: 86 s para un cuadrado
+  de 300 km de lado, y más cuanto mayor fuese. Y con el Catastro colgado, 16 teselas
+  tardaban 80 s en dar «fallida», porque se esperaba a todas aunque ya hubiera fallado una. Además,
+  una finca que medía justo 1.500 m (1.500,004 m por el redondeo) se partía en una fila y una
+  columna de más. Ahora: menos de 1 s, unos 20 s y las teselas justas (commit `9923353`).
+- **La codificación del Catastro, al revés.** El código decía que los bytes seguían la declaración
+  del XML (ISO-8859-1). No es así: el servicio real manda UTF-8 con esa declaración, y se veía en
+  las tildes de los comentarios de las propias respuestas grabadas en el repositorio. Como los
+  mensajes de error reales vistos hasta entonces no llevaban tildes, no se había notado; uno
+  simulado salía como «ParÃ¡metro». Se comprobó contra el servicio real el 18/12 (commit
+  `9923353`).
+- **Cataluña no usaba la mejor transformación.** En Lleida, con ED50 / UTM 31N, las cifras de la
+  API diferían del cálculo propio hasta 36 m² y 0,4 puntos en alguna parcela. La API usaba la
+  rejilla del IGN (0,2 m), y la del ICGC (0,05 m) solo existe entre proyecciones UTM, así que no
+  aparecía entre las candidatas. El README, además, decía que en Cataluña faltaba una rejilla, y no
+  era eso (commit `b4a2010`).
+- **Errores `500` en texto plano, sin `detail`.** Una geometría con curvas (`CURVEPOLYGON`,
+  `COMPOUNDCURVE`…) o una parcela del Catastro con coordenadas `NaN` daban «Internal Server Error»,
+  fuera del contrato; en el segundo caso, además, la finca no se guardaba. Ahora son un `422` con
+  el motivo, o una capa `fallida` con la finca guardada (commits `db9add4`, `9923353` y `8a01b59`).
+- **Detalles de los mensajes.** Un JSON que no está en UTF-8 respondía en inglés; un JSON enviado
+  con `curl -d` sin la cabecera de JSON daba un mensaje que no explicaba la causa; con un `NaN` en
+  el vértice de cierre, el motivo era «no está cerrado»; algunos motivos de GEOS seguían en
+  inglés; y «EPSG:23030» seguido de un carácter NUL se aceptaba porque PROJ deja de leer ahí.
+- **Astillas de «0,0000 ha».** En fincas reales de Tenerife y Ourense se listaban vecinas que solo
+  compartían una astilla de menos de 1 m², por lindes digitalizados casi en el mismo sitio. El
+  umbral pasó de 0,01 m² a 1 m² (commit `de30965`). **La primera corrección se quedó corta:** al
+  repetir la batería, la parcela de Tenerife dada de alta como finca aún mostraba una vecina con
+  1,12 m², una astilla de 2 cm de ancho a lo largo de un linde largo que ningún umbral de
+  superficie distingue de un trozo real. Se añadió la anchura media (menos de 10 cm no cuenta)
+  (commit `0b88f91`).
+- **Las altas asíncronas compartían los hilos de las peticiones.** Al comprobar una cifra de la
+  revisión, con el Catastro colgado, 45 altas asíncronas a la vez (el modo que usa la web)
+  ocupaban los hilos de la API con sus análisis, y la más lenta tardó 26 s en responder. Ahora los
+  análisis van en un grupo propio de 4 hilos: la más lenta tardó 6,8 s y, pasada la ráfaga,
+  mientras los análisis se hacían en fila (unos 4 minutos), el listado no pasó de 0,6 s (commit
+  `e0cf4cb`).
+- **En la web, la superficie de una finca grande no cabía en su recuadro.** En el móvil, desde unas
+  100 ha la cifra ya no cabía en los 136 px del recuadro («194,4105 ha» ocupa 142), y la de una
+  finca enorme se salía también en el escritorio. Ahora el tamaño se ajusta a la longitud de la
+  cifra y, si no cabe, baja de línea la unidad, nunca un trozo del número (commit `60ccdba`).
+
+Lo que no se ha cambiado, y por qué, está en «Limitaciones conocidas» del README: la comprobación de
+«en España» es aproximada, la espera al Catastro no es un plazo total y, con el Catastro colgado,
+muchas altas síncronas a la vez ocupan todos los hilos de la API.
+
 ## Conclusiones
 
 - **Los fallos más peligrosos fueron los silenciosos.** Canarias y el bbox con coma no daban
   error: daban un resultado que parecía razonable. Se encontraron con comprobaciones dirigidas a
   los requisitos y con datos reales, no esperando a que algo fallara.
+- **Los tests propios no bastan.** Con todo en verde, probar desde fuera, con entradas que nadie
+  había previsto y con otro agente sin las conclusiones del primero, encontró una geometría que
+  tumbaba el servidor y un fallo de concurrencia.
 - **Las cifras se contrastan con cuentas independientes**, no con el propio código que las
   calcula.
-- **La web hay que verla.** Seis de sus fallos no los habría detectado ningún test unitario.
+- **La web hay que verla.** Siete de sus fallos no los habría detectado ningún test unitario.

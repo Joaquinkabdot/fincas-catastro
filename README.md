@@ -110,7 +110,7 @@ SQLite. Ojo: borran y vuelven a crear sus tablas.
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./fincas.db` | Base de datos. `postgresql://…` usa el driver psycopg 3. |
 | `CATASTRO_WFS_URL` | `http://ovc.catastro.meh.es/INSPIRE/wfsCP.aspx` | WFS de parcelas del Catastro. Sirve para simular fallos. |
-| `CATASTRO_TIMEOUT_S` | `20` | Espera máxima de cada petición al Catastro, en segundos. |
+| `CATASTRO_TIMEOUT_S` | `20` | Espera máxima, en segundos, para conectar con el Catastro y entre dos trozos de su respuesta (no es un límite total: ver «Limitaciones»). |
 | `CATASTRO_TESELA_M` | `500` | Lado de las teselas en que se divide una finca grande, en metros. |
 | `CATASTRO_MAX_TESELAS` | `400` | Máximo de peticiones al Catastro por finca. |
 | `CATASTRO_CONCURRENCIA` | `4` | Peticiones simultáneas al Catastro por finca. |
@@ -135,8 +135,10 @@ Los dos `POST` admiten `?asincrono=true`. Así responden enseguida, con la capa 
 tardar varios segundos y la ficha muestra mientras tanto «Consultando el Catastro…».
 
 Todos los errores tienen la forma `{"detail": "mensaje"}`, con un mensaje pensado para quien no es
-técnico: `422` si la entrada no vale (también si el JSON está mal formado o falta un campo), `404`
-si la finca no existe y `503` si la base de datos no responde.
+técnico: `422` si la entrada no vale (también si el JSON está mal formado, falta un campo o llega
+sin la cabecera `Content-Type: application/json`), `400` si el cuerpo no se puede leer (por
+ejemplo, JSON que no está en UTF-8), `404` si la finca no existe, `503` si la base de datos no
+responde y `500`, también con `{"detail"}`, ante un error no previsto.
 
 ```bash
 curl -X POST http://localhost:8000/fincas -H "Content-Type: application/json" -d '{
@@ -204,7 +206,7 @@ Estados de la capa `catastro`:
 |---|---|---|
 | `ok` | El Catastro devuelve parcelas y alguna cae dentro de la finca. | las de la finca |
 | `vacio` | «No records founded», una colección vacía, o parcelas cerca pero ninguna dentro. | ninguna |
-| `fallida` | HTTP distinto de 200, otro `ExceptionReport`, algo que no es XML o no se entiende, una respuesta incompleta, tiempo agotado, sin conexión, o una finca que necesitaría más de `CATASTRO_MAX_TESELAS` consultas. | ninguna |
+| `fallida` | HTTP distinto de 200, otro `ExceptionReport`, algo que no es XML o no se entiende, una respuesta incompleta, tiempo agotado, sin conexión o con la conexión cortada, una finca que necesitaría más de `CATASTRO_MAX_TESELAS` consultas, o un error interno al cruzarla. | ninguna |
 | `pendiente` | Solo en el modo asíncrono, mientras se consulta. | ninguna |
 
 ## Cómo funciona
@@ -254,8 +256,16 @@ que la API.
 - Las transformaciones se piden con `TransformerGroup` **indicando la zona de la finca**: sin ella
   la primera candidata es la de Francia. Nunca se acepta una transformación aproximada
   («ballpark»): si no hay ninguna fiable, la finca se rechaza y se explica por qué.
-- La respuesta dice qué transformación se usó y su exactitud. Si había una mejor pero falta su
-  rejilla (en Cataluña, la del ICGC), lo indica con `mejor_posible: false` y `no_disponible`.
+- **Cataluña.** El ICGC publica una transformación más exacta (EPSG:5166, 0,05 m), pero solo entre
+  ED50 / UTM 31N y ETRS89 / UTM 31N, así que no sale entre las candidatas hacia ETRS89 en grados.
+  Cuando PROJ avisa de que hay algo mejor que lo disponible, se prueba también ese camino por UTM
+  y se usa si es más exacto. Con la rejilla del IGN, la diferencia allí es de unos 17 cm.
+- La respuesta dice qué transformación se usó y su exactitud. Si hubiera una mejor que no se puede
+  usar (por ejemplo, porque falta su rejilla), lo indica con `mejor_posible: false` y
+  `no_disponible`.
+- PROJ no es seguro con varios hilos creando y usando transformaciones a la vez: con altas
+  simultáneas, alguna no encontraba la rejilla. Las transformaciones se hacen de una en una (un
+  cerrojo); un test con 8 hilos lo comprueba.
 - Antes de transformar se añaden vértices cada 50 m, para que un lado recto en el sistema de
   origen siga su trazado real en el de destino.
 - En Los Pinarejos la transformación mueve cada vértice 235,42 m, y la rejilla y Helmert difieren
@@ -285,7 +295,9 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
 - Con `srsname=EPSG::4258` el **bbox va en orden latitud, longitud**, con punto decimal (con coma,
   el Catastro no da error: contesta «No records founded») y redondeado hacia fuera. Los vértices
   de `gml:posList` también llegan como «latitud longitud» y se les da la vuelta.
-- El XML se lee como bytes: declara ISO-8859-1 aunque la cabecera HTTP diga UTF-8.
+- El XML declara `encoding="ISO-8859-1"`, pero los bytes llegan en UTF-8, como dice la cabecera
+  HTTP (se ve en las tildes de sus propios comentarios). Se lee como UTF-8 y, solo si no lo es,
+  decide la declaración; si no, un mensaje con tildes saldría como «ParÃ¡metro».
 - **Teselas.** Medido a mano: 1 km² rural tarda unos 2 s (77 parcelas); 1 km² en el centro de
   Madrid, unos 38 s (1.575 parcelas); un rectángulo de 10 × 11 km no termina en 90 s. No se vio
   límite de número de parcelas por respuesta, pero si el Catastro devolviera menos de las que dice
@@ -293,13 +305,29 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
   resultado incompleto. Por eso las fincas grandes se consultan en teselas de 500 m, 4 a la vez,
   hasta 400 teselas (unos 100 km²). No se consultan las teselas que no comparten superficie con
   la finca, y una parcela que sale en varias teselas se cuenta una sola vez.
+- Las teselas útiles se buscan partiendo el rectángulo de la finca por mitades y descartando lo
+  que no la toca. El coste depende de la finca, no de su rectángulo: una finca del tamaño de la
+  península se rechaza en menos de un segundo, y dos trozos en extremos opuestos de España son un
+  puñado de consultas.
 - Si falla una tesela, falla la capa entera: nunca se presenta como completo un resultado parcial.
+  Tampoco se espera al resto de teselas: con el Catastro colgado, la respuesta llega en lo que
+  tarda en agotarse una espera, no una por cada tanda.
+- Un error técnico del servidor del Catastro (`ORA-…`, Java) no se muestra tal cual: el `motivo`
+  dice que es un error interno del Catastro y el texto original va en `detalle`.
 
 ### Recorte y porcentajes
 
 - Cada parcela se recorta con el **polígono exacto** de la finca, no con su rectángulo, y todo se
   mide en el mismo huso que la finca.
-- Se descartan las intersecciones de menos de 0,01 m²: son parcelas que solo comparten un linde.
+- Se descartan las intersecciones de menos de 1 m² o de menos de 10 cm de anchura media
+  (2 × superficie / perímetro). Son parcelas que solo comparten un linde, o astillas entre dos
+  lindes digitalizados casi en el mismo sitio, muy por debajo de la precisión de la cartografía
+  catastral; con cuatro decimales saldrían como «0,0000 ha». La anchura hace falta porque, a lo
+  largo de un linde largo, una astilla de 2 cm pasa de 1 m²: una parcela de Tenerife dada de alta
+  como finca mostraba una vecina con 1,12 m² y 2 cm de anchura media. En fincas diminutas los dos
+  umbrales bajan al 1 % de la finca (de su superficie y de su anchura media), para no dejarlas sin
+  parcelas. A Los Pinarejos no le afecta: su trozo más pequeño tiene 163 m² y el más estrecho,
+  5,4 m de anchura media.
 - `pct_parcela` usa la superficie de la parcela calculada con su geometría, igual que la finca, y
   no `cp:areaValue`: así, una parcela que está entera dentro da exactamente 100 %.
 - Si el Catastro manda una parcela con geometría no válida, se repara para poder recortarla y se
@@ -314,17 +342,29 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
 - **Nunca se supone el CRS.** Equivocarse de datum mueve la finca cientos de metros y la cruza con
   parcelas que no son.
 - Se explican todos los problemas a la vez, en lenguaje llano y con el punto exacto si la
-  geometría se cruza consigo misma. También se detectan errores típicos: latitud y longitud al
-  revés, metros declarados como grados o un huso equivocado (la finca caería fuera de España).
+  geometría se cruza consigo misma. También se detectan errores típicos: coordenadas con los ejes
+  al revés (latitud y longitud, o norte y este: el mensaje lo dice), metros declarados como grados,
+  o un huso equivocado que saca la finca de España (si la deja en Portugal o en el mar, ver
+  «Limitaciones»).
+- Se rechazan con su motivo, sin llegar a calcular: polígonos o huecos vacíos (`EMPTY`), que
+  además tumbaban GEOS; coordenadas `NaN` o infinitas; curvas (`CURVEPOLYGON`, `CIRCULARSTRING`); y
+  el carácter NUL en cualquier campo (PostgreSQL no lo guarda, y PROJ dejaba de leer ahí:
+  «EPSG:23030» seguido de NUL pasaba por bueno).
 
 ### Fallos del Catastro
 
 - La superficie no depende del Catastro, así que la finca se guarda siempre. La capa queda
-  `fallida`, con `motivo` en lenguaje llano y `detalle` técnico, y se puede reintentar.
+  `fallida`, con `motivo` en lenguaje llano y `detalle` técnico, y se puede reintentar. También si
+  el cruce falla por algo imprevisto (por ejemplo, una respuesta que no se había previsto): la
+  finca se guarda con la capa `fallida` en vez de perderse con un `500`.
+- Si se repite el análisis y esta vez falla, se quitan las parcelas de la vez anterior: la ficha
+  nunca mezcla datos viejos con un estado de error.
 - Por defecto, `POST /fincas` espera al Catastro y devuelve la finca completa, que es lo que pide
-  el contrato. La web usa el modo asíncrono para no dejar al usuario esperando sin respuesta. El
-  segundo plano usa las tareas de FastAPI, sin cola: si la API se reinicia a mitad de un análisis,
-  al arrancar esa finca pasa a `fallida` con un motivo que invita a repetirlo.
+  el contrato. La web usa el modo asíncrono para no dejar al usuario esperando sin respuesta.
+- Los análisis en segundo plano van en sus propios hilos, 4 a la vez, y no en los que atienden las
+  peticiones: con el Catastro colgado, una ráfaga de altas no deja a la API sin hilos. No hay cola
+  persistente: si la API se reinicia a mitad de un análisis, al arrancar esa finca pasa a
+  `fallida` con un motivo que invita a repetirlo.
 
 ### Web
 
@@ -359,6 +399,23 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
 - **Fincas muy grandes.** Por encima de 400 teselas (unos 100 km²) la capa queda
   `fallida` con la explicación; el límite se puede subir con `CATASTRO_MAX_TESELAS`. En zonas
   urbanas el Catastro es lento (unos 38 s por km²).
+- **«En España» es una comprobación aproximada.** Son dos rectángulos (Península, Baleares, Ceuta
+  y Melilla; y Canarias). Una finca en Portugal, Andorra, el sur de Francia, el norte de Marruecos
+  o en el mar los pasa, y la capa sale `vacio` porque el Catastro no tiene parcelas allí. Lo mismo
+  si un huso equivocado la lleva a Portugal o al mar. Con un contorno de España se afinaría.
+- **La espera no es un límite total.** `CATASTRO_TIMEOUT_S` limita cada espera (conectar, y entre
+  dos trozos de la respuesta). Un servidor que mandase un byte cada pocos segundos podría alargar
+  la consulta: en la prueba, uno que enviaba un byte cada 2 s la alargó 60 s, hasta que cortó. Un
+  plazo total cortaría respuestas lentas pero legítimas en zonas urbanas densas.
+- **Altas síncronas con el Catastro colgado.** `POST /fincas` sin `asincrono` ocupa uno de los
+  hilos de FastAPI (40 por defecto) mientras espera al Catastro. Con decenas de altas síncronas a
+  la vez y el Catastro colgado, se ocupan todos y hasta un `GET` espera: en la prueba, con 45, un
+  `GET` tardó 24 s. El modo asíncrono, el que usa la web, no tiene este problema (sus análisis van
+  en hilos aparte); una cola de trabajos lo resolvería también para el síncrono (ver «Con más
+  tiempo»).
+- **Astillas.** Los umbrales de 1 m² y 10 cm de anchura media son reglas prácticas: un trozo que
+  supere los dos se lista con su superficie aunque sea fruto de la digitalización de los lindes, y
+  uno real de menos de 10 cm de ancho no se lista (estaría por debajo de la precisión de los datos).
 - **País Vasco y Navarra** tienen catastro foral, que no está en este servicio: allí la capa sale
   `vacio`, y la web lo sugiere como posible causa.
 - **Redondeo del Catastro.** El WFS publica los vértices con 6 decimales (unos 10 cm). Eso mete
@@ -366,8 +423,10 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
 - **Huso de medida.** Se elige por la longitud del terreno. Si el Catastro midiera una parcela
   en el huso de su municipio y no coincidiera, la diferencia sería pequeña (del orden de 0,1 % a
   medio grado del límite entre husos).
-- **Segundo plano sin cola.** Sin reintentos automáticos ni espera entre reintentos; un reinicio
-  interrumpe los análisis en curso (quedan `fallida` y se pueden repetir).
+- **Segundo plano en memoria.** Los análisis esperan su turno en memoria (4 a la vez), sin
+  reintentos automáticos; un reinicio interrumpe los que estén en curso o esperando (quedan
+  `fallida` y se pueden repetir). Con el Catastro colgado, la fila avanza despacio: en la prueba,
+  45 altas tardaron unos 4 minutos en quedar todas `fallida`.
 - **Alcance de la API.** Sin autenticación, sin edición ni borrado, sin paginación en el listado y
   sin migraciones (las tablas se crean al arrancar).
 - **Red Natura 2000** (opcional) no está hecho.
@@ -387,10 +446,12 @@ superficie geodésica (sobre el elipsoide GRS80) se devuelve como control.
 
 ## Tiempo y alcance
 
-Unas tres horas, el 17/12/2026, trabajando con Claude Code (ver [`AI_LOG.md`](AI_LOG.md)).
-La sesión empezó a las 19:25 leyendo el enunciado y preparando el equipo; el primer commit es
-de las 19:48 y el historial muestra el resto. Está hecho todo lo obligatorio y, de lo
-opcional, el análisis en segundo plano y la CI; falta Red Natura 2000.
+El trabajo principal llevó unas tres horas, el 17/12/2026, con Claude Code (ver
+[`AI_LOG.md`](AI_LOG.md)). La sesión empezó a las 19:25 leyendo el enunciado y preparando el
+equipo; el primer commit es de las 19:48 y el historial muestra el resto. Después, de las 23:50
+del 17/12 a la 1:45 del 18/12, se probó la aplicación desde fuera, como lo haría un evaluador, y
+se corrigió lo que salió (caso 9 de `AI_LOG.md`; son los commits del 18/12). Está hecho todo lo
+obligatorio y, de lo opcional, el análisis en segundo plano y la CI; falta Red Natura 2000.
 
 ## Notas para Windows
 
